@@ -15,8 +15,16 @@ package net.sourceforge.opencamera.cameracontroller;
  *    stores frames so that t = 1 - y / inputHeight.
  *  - Camera rays: x right, y down, z forward, as in ElsMath.
  *
- *  The output is drawn as a mesh of GRID x GRID cells. For now every vertex uses the same
- *  rotation (one per frame); the rolling-shutter stage will give each row of the mesh its own.
+ *  The output is drawn as a mesh of GRID x GRID cells.
+ *
+ *  Rolling shutter: the sensor reads its rows one after another, top to bottom, over the
+ *  readout time, so while the camera turns each row sees from a slightly different direction
+ *  (straight lines lean, and shake makes the picture wobble like jelly). The frame's rotation
+ *  (from the path smoother) is the camera's at the middle row; a row read a fraction a of a
+ *  frame interval later was seen by the camera turned on by a times the per-frame rotation
+ *  rate w. Its camera-to-world orientation is Q exp(-a w), so its correction is exp(a w) * R,
+ *  where R is the frame's correction. Which input row an output pixel comes from depends on
+ *  that row's own correction, so each mesh vertex solves for it by iterating.
  */
 public class ElsWarp {
     public static final int GRID = 16;
@@ -29,6 +37,7 @@ public class ElsWarp {
     private final double cx, cy;
     private final double cropWidth, cropHeight;
     private final double cropZoom;
+    private double readoutFraction = 0.0; // readout time / frame interval; 0 = no rolling-shutter correction
 
     /**
      * @param inputWidth     Size of the frames the camera writes.
@@ -58,6 +67,44 @@ public class ElsWarp {
     /** Focal length in input pixels. */
     public double getFocal() {
         return focal;
+    }
+
+    /**
+     * @param fraction The sensor's readout time (first row to last row) divided by the time
+     *                 between frames, or 0 for no rolling-shutter correction.
+     */
+    public void setReadoutFraction(double fraction) {
+        this.readoutFraction = Math.max(0.0, Math.min(1.0, fraction));
+    }
+
+    public double getReadoutFraction() {
+        return readoutFraction;
+    }
+
+    /**
+     * Where the output pixel at (u, v) comes from, allowing for the rolling shutter.
+     * @param rotation The frame's correction, a quaternion (virtual rays to real rays at the
+     *                 middle row).
+     * @param matrix   The same as a matrix (ElsMath.toMatrix(rotation)), passed in for speed.
+     * @param rate     The camera's rotation per frame, as a rotation vector of the frame-to-frame
+     *                 motion (see ElsPathSmoother.getLastRate()).
+     * @param out      Receives x, y.
+     * @return false if the point is behind the camera (only for absurd rotations).
+     */
+    public boolean mapToInput(double[] rotation, double[] matrix, double[] rate, double u, double v, double[] out) {
+        if( !mapToInput(matrix, u, v, out) )
+            return false;
+        if( readoutFraction <= 0.0 || rate == null || (rate[0] == 0.0 && rate[1] == 0.0 && rate[2] == 0.0) )
+            return true;
+        // the row depends on the row's correction, which depends on the row: two rounds settle it
+        // (the rows move by a small fraction of the image per round)
+        for(int round = 0; round < 2; round++) {
+            double a = (out[1] / inputHeight - 0.5) * readoutFraction;
+            double[] row = ElsMath.mul(ElsMath.fromRotationVector(a * rate[0], a * rate[1], a * rate[2]), rotation);
+            if( !mapToInput(ElsMath.toMatrix(row), u, v, out) )
+                return false;
+        }
+        return true;
     }
 
     /**
@@ -91,6 +138,13 @@ public class ElsWarp {
      * @param rotation Quaternion: virtual camera rays to real camera rays.
      */
     public void meshTexCoords(double[] rotation, float[] texCoords) {
+        meshTexCoords(rotation, null, texCoords);
+    }
+
+    /** As meshTexCoords(rotation, texCoords), with the rolling-shutter correction for this rate
+     *  of rotation (see mapToInput(rotation, matrix, rate, ...)); null for none.
+     */
+    public void meshTexCoords(double[] rotation, double[] rate, float[] texCoords) {
         double[] m = ElsMath.toMatrix(rotation);
         double[] p = new double[2];
         int i = 0;
@@ -98,11 +152,15 @@ public class ElsWarp {
             double v = row / (double)GRID;
             for(int col = 0; col <= GRID; col++) {
                 double u = col / (double)GRID;
-                if( !mapToInput(m, u, v, p) ) {
+                if( !mapToInput(rotation, m, rate, u, v, p) ) {
                     // can't happen for rotations that fit(); fall back to no correction
                     p[0] = cx + (u - 0.5) * cropWidth;
                     p[1] = cy + (0.5 - v) * cropHeight;
                 }
+                // fitFraction() keeps the outline inside; this only matters if even no
+                // correction doesn't fit (rolling shutter in a violent shake)
+                p[0] = Math.max(EDGE_MARGIN, Math.min(inputWidth - EDGE_MARGIN, p[0]));
+                p[1] = Math.max(EDGE_MARGIN, Math.min(inputHeight - EDGE_MARGIN, p[1]));
                 texCoords[i++] = (float)(p[0] / inputWidth);
                 texCoords[i++] = (float)(1.0 - p[1] / inputHeight);
             }
@@ -145,16 +203,25 @@ public class ElsWarp {
         return indices;
     }
 
-    /** Whether the whole output stays inside the input with this correction. The output's
-     *  outline maps to a convex quadrilateral, so checking its corners is enough.
+    // points of the output's outline checked by fits(): corners and edge midpoints
+    private static final double[] OUTLINE_U = {0.0, 1.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0};
+    private static final double[] OUTLINE_V = {0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.5, 0.5};
+
+    /** Whether the whole output stays inside the input with this correction. With one rotation
+     *  the output's outline maps to a convex quadrilateral, so its corners are enough; the
+     *  rolling-shutter correction bends the sides slightly, so their midpoints are checked too.
      */
     public boolean fits(double[] rotation) {
+        return fits(rotation, null);
+    }
+
+    /** As fits(rotation), with the rolling-shutter correction for this rate (null for none). */
+    public boolean fits(double[] rotation, double[] rate) {
         double[] m = ElsMath.toMatrix(rotation);
         double[] p = new double[2];
-        for(int corner = 0; corner < 4; corner++) {
-            double u = (corner & 1);
-            double v = (corner >> 1);
-            if( !mapToInput(m, u, v, p) )
+        int points = rate == null || readoutFraction <= 0.0 ? 4 : OUTLINE_U.length;
+        for(int i = 0; i < points; i++) {
+            if( !mapToInput(rotation, m, rate, OUTLINE_U[i], OUTLINE_V[i], p) )
                 return false;
             if( p[0] < EDGE_MARGIN || p[0] > inputWidth - EDGE_MARGIN || p[1] < EDGE_MARGIN || p[1] > inputHeight - EDGE_MARGIN )
                 return false;
@@ -164,14 +231,34 @@ public class ElsWarp {
 
     /** The largest fraction t in [0, 1] such that ElsMath.scale(rotation, t) fits(). */
     public double fitFraction(double[] rotation) {
-        if( fits(rotation) )
+        return fitFraction(rotation, null);
+    }
+
+    /** The largest fraction t in [0, 1] such that ElsMath.scale(rotation, t) fits(.., rate):
+     *  the rolling-shutter correction is always kept whole, as scaling it would leave wobble.
+     */
+    public double fitFraction(double[] rotation, double[] rate) {
+        if( fits(rotation, rate) )
             return 1.0;
-        if( !fits(ElsMath.identity()) )
+        if( !fits(ElsMath.identity(), rate) )
             return 0.0; // no margin at all
         double lo = 0.0, hi = 1.0;
         for(int i = 0; i < 14; i++) {
             double mid = 0.5 * (lo + hi);
-            if( fits(ElsMath.scale(rotation, mid)) )
+            if( fits(ElsMath.scale(rotation, mid), rate) )
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return lo;
+    }
+
+    /** The largest roll (rotation about the view axis, radians) that fits on its own. */
+    public double maxRoll() {
+        double lo = 0.0, hi = Math.toRadians(45.0);
+        for(int i = 0; i < 20; i++) {
+            double mid = 0.5 * (lo + hi);
+            if( fits(ElsMath.fromRotationVector(0.0, 0.0, mid)) )
                 lo = mid;
             else
                 hi = mid;

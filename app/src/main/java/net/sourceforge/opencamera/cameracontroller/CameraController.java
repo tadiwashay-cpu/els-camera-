@@ -454,13 +454,16 @@ public abstract class CameraController {
         public final float analysis_ms; // time to analyse a frame, or -1 if not known
         public final float correction_used; // 1 unless the frame's edge is limiting the correction
         public final long late_frames; // frames recorded before their lookahead was ready
+        public final float readout_ms; // sensor readout time used for the rolling shutter: -1 off, 0 guessed
+        public final float horizon_deg; // roll added by the horizon lock, NaN if off
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms) {
-            this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f, 0);
+            this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f, 0, -1.0f, Float.NaN);
         }
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms,
-                         boolean stabilizing, int tracking_status, int tracking_points, float analysis_ms, float correction_used, long late_frames) {
+                         boolean stabilizing, int tracking_status, int tracking_points, float analysis_ms, float correction_used, long late_frames,
+                         float readout_ms, float horizon_deg) {
             this.capture_width = capture_width;
             this.capture_height = capture_height;
             this.output_width = output_width;
@@ -474,6 +477,8 @@ public abstract class CameraController {
             this.analysis_ms = analysis_ms;
             this.correction_used = correction_used;
             this.late_frames = late_frames;
+            this.readout_ms = readout_ms;
+            this.horizon_deg = horizon_deg;
         }
     }
 

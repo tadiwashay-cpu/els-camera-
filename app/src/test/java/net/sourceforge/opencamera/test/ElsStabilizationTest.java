@@ -1,5 +1,6 @@
 package net.sourceforge.opencamera.test;
 
+import net.sourceforge.opencamera.cameracontroller.ElsGravity;
 import net.sourceforge.opencamera.cameracontroller.ElsMath;
 import net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator;
 import net.sourceforge.opencamera.cameracontroller.ElsPathSmoother;
@@ -502,5 +503,220 @@ public class ElsStabilizationTest {
         double after = jitter(virtual, 8, 70);
         System.out.println("end to end jitter: before " + before / DEG + " deg, after " + after / DEG + " deg");
         assertTrue("not steady enough: " + after / before, after < 0.3 * before);
+    }
+
+    // ---- Phase 6: rolling shutter and horizon lock ----
+
+    /** Camera to world at time t (in frames): a fast pan with tremor in all three axes. */
+    private static double[] shakyPan(double t) {
+        double s = t / 30.0;
+        double yaw = 1.5 * DEG * t + 0.6 * DEG * Math.sin(2 * Math.PI * 4.0 * s);
+        double pitch = 0.5 * DEG * Math.sin(2 * Math.PI * 3.1 * s + 0.4);
+        double roll = 0.4 * DEG * Math.sin(2 * Math.PI * 2.3 * s + 1.0);
+        return ElsMath.normalize(ElsMath.mul(ElsMath.fromRotationVector(0, yaw, 0),
+                ElsMath.mul(ElsMath.fromRotationVector(pitch, 0, 0), ElsMath.fromRotationVector(0, 0, roll))));
+    }
+
+    /** Renders a rolling-shutter frame: each row seen at its own time, the middle row at t. */
+    private static double[] renderRollingShutter(Scene scene, double t, double readout, int w, int h) {
+        double f = FOCAL_NORM * w;
+        double[] img = new double[w * h];
+        for(int y = 0; y < h; y++) {
+            double[] m = ElsMath.toMatrix(shakyPan(t + ((y + 0.5) / h - 0.5) * readout));
+            for(int x = 0; x < w; x++) {
+                double rx = (x + 0.5 - 0.5 * w) / f, ry = (y + 0.5 - 0.5 * h) / f;
+                img[y * w + x] = scene.sample(m[0] * rx + m[1] * ry + m[2], m[3] * rx + m[4] * ry + m[5], m[6] * rx + m[7] * ry + m[8]);
+            }
+        }
+        return img;
+    }
+
+    @Test
+    public void testRollingShutterCorrection() {
+        // frames from a rolling-shutter camera (readout 80% of the frame interval) in a fast,
+        // shaky pan: with the correction, the warped frames must match what a steady
+        // global-shutter camera sees; without it they mustn't
+        Scene scene = new Scene(11);
+        int inW = 480, inH = 270, outW = 320, outH = 180;
+        double zoom = 1.2, readout = 0.8;
+        int lookahead = 4, frames = 30;
+        ElsWarp warp = new ElsWarp(inW, inH, FOCAL_NORM, zoom);
+        warp.setReadoutFraction(readout);
+        ElsPathSmoother smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12, 0.04);
+        double sumOn = 0.0, sumOff = 0.0;
+        int n = 0, next = 0;
+        double[] p = new double[2];
+        for(int k = 0; k < frames; k++) {
+            smoother.addMotion(k - 1, k, k == 0 ? ElsMath.identity() : trueMotion(shakyPan(k - 1), shakyPan(k)));
+            while( next <= k - lookahead ) {
+                double[] c = smoother.correction(next);
+                double[] rate = smoother.getLastRate();
+                if( next >= 8 && next % 3 == 0 ) {
+                    double[] input = renderRollingShutter(scene, next, readout, inW, inH);
+                    double[] steady = ElsMath.mul(shakyPan(next), c);
+                    double[] expected = scene.render(steady, outW, outH, FOCAL_NORM * zoom, null, -1.0);
+                    double[] m = ElsMath.toMatrix(c);
+                    for(int y = 0; y < outH; y++) {
+                        for(int x = 0; x < outW; x++) {
+                            double u = (x + 0.5) / outW, v = 1.0 - (y + 0.5) / outH;
+                            double e = expected[y * outW + x];
+                            assertTrue(warp.mapToInput(c, m, rate, u, v, p));
+                            sumOn += Math.abs(bilinear(input, inW, inH, p[0] - 0.5, p[1] - 0.5) - e);
+                            assertTrue(warp.mapToInput(m, u, v, p));
+                            sumOff += Math.abs(bilinear(input, inW, inH, p[0] - 0.5, p[1] - 0.5) - e);
+                            n++;
+                        }
+                    }
+                }
+                next++;
+            }
+        }
+        double on = sumOn / n, off = sumOff / n;
+        System.out.println("rolling shutter: corrected " + on + ", uncorrected " + off + " grey levels from the steady view");
+        assertTrue("rolling-shutter correction doesn't match the steady view: " + on, on < 4.0);
+        assertTrue("rolling shutter made no difference, so the test proves nothing", off > 2.5 * on);
+    }
+
+    @Test
+    public void testRollingShutterStaysInsideFrame() {
+        // the bent outline must still be inside the frame, even in a violent shake
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, 1.2);
+        warp.setReadoutFraction(0.8);
+        ElsPathSmoother smoother = new ElsPathSmoother(warp, 4, 2.0, 0.12, 0.04);
+        Random random = new Random(12);
+        double[] q = ElsMath.identity(), prev = q;
+        int next = 0;
+        for(int k = 0; k < 200; k++) {
+            double s = (k > 50 && k < 90) ? 3.0 * DEG : 0.5 * DEG;
+            q = ElsMath.normalize(ElsMath.mul(q, ElsMath.fromRotationVector(random.nextGaussian() * s, random.nextGaussian() * s, random.nextGaussian() * s * 0.5)));
+            smoother.addMotion(k - 1, k, k == 0 ? ElsMath.identity() : trueMotion(prev, q));
+            prev = q;
+            while( next <= k - 4 ) {
+                double[] c = smoother.correction(next);
+                double[] rate = smoother.getLastRate();
+                double[] m = ElsMath.toMatrix(c);
+                double[] p = new double[2];
+                boolean identityFits = warp.fits(ElsMath.identity(), rate);
+                for(int i = 0; i <= 16; i++) {
+                    for(int j = 0; j <= 16; j += 16) {
+                        // left and right edges, then top and bottom
+                        for(int side = 0; side < 2; side++) {
+                            double u = side == 0 ? j / 16.0 : i / 16.0, v = side == 0 ? i / 16.0 : j / 16.0;
+                            assertTrue(warp.mapToInput(c, m, rate, u, v, p));
+                            if( identityFits ) {
+                                // 2 pixels of slack for the sides' slight bend between checked points
+                                assertTrue("outside at frame " + next + ": " + p[0] + ", " + p[1],
+                                        p[0] > -2 && p[0] < 2562 && p[1] > -2 && p[1] < 1442);
+                            }
+                        }
+                    }
+                }
+                next++;
+            }
+        }
+    }
+
+    /** Runs the horizon lock on a camera held with a constant roll (plus tremor), and returns
+     *  the roll left in the steady picture (radians): RMS over the last 100 frames.
+     */
+    private static double horizonResidual(double holdRoll, ElsWarp warp, double[] appliedRoll) {
+        int lookahead = 4;
+        ElsPathSmoother smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12, 0.04);
+        smoother.setHorizonLock(true, 0.5 * warp.maxRoll());
+        Random random = new Random(13);
+        double[][] path = panWithTremor(240, 0.0, 0.2 * DEG);
+        double[] hold = ElsMath.fromRotationVector(0, 0, holdRoll);
+        double[] down = {0.0, 1.0, 0.0}; // true gravity in world coordinates
+        int next = 0;
+        double sum = 0.0;
+        int n = 0;
+        for(int k = 0; k < path.length; k++) {
+            path[k] = ElsMath.normalize(ElsMath.mul(hold, path[k]));
+            smoother.addMotion(k - 1, k, k == 0 ? ElsMath.identity() : trueMotion(path[k - 1], path[k]));
+            while( next <= k - lookahead ) {
+                // the accelerometer: gravity in camera coordinates, plus sensor noise and the
+                // sway of walking (about 1.5 m/s^2 side to side at 2 Hz)
+                double sway = 0.15 * Math.sin(2 * Math.PI * 2.0 * next / 30.0);
+                double[] g = ElsMath.apply(ElsMath.toMatrix(ElsMath.conj(path[next])), new double[]{sway, 1.0, 0.0});
+                for(int i = 0; i < 3; i++)
+                    g[i] += 0.02 * random.nextGaussian();
+                smoother.addGravity(next, g, 1.0 / 45.0); // 1.5 s per stage, as ElsRenderer
+                double[] c = smoother.correction(next);
+                assertTrue(warp.fits(c));
+                double[] steady = ElsMath.mul(path[next], c);
+                double[] gs = ElsMath.apply(ElsMath.toMatrix(ElsMath.conj(steady)), down);
+                // roll of the picture: angle of gravity from the nearest picture axis
+                double a = Math.atan2(gs[0], gs[1]);
+                double residual = Math.IEEEremainder(a, Math.PI / 2.0);
+                if( next >= path.length - 100 - lookahead ) {
+                    sum += residual * residual;
+                    n++;
+                }
+                appliedRoll[0] = smoother.getLastRoll();
+                next++;
+            }
+        }
+        return Math.sqrt(sum / n);
+    }
+
+    @Test
+    public void testHorizonLock() {
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, 1.2);
+        double maxRoll = 0.5 * warp.maxRoll();
+        System.out.println("horizon lock: up to " + maxRoll / DEG + " deg");
+        assertTrue(maxRoll > 2.0 * DEG && maxRoll < 5.0 * DEG);
+        double[] applied = new double[1];
+        // a small tilt is levelled completely, either way, and in portrait too
+        for(double tilt : new double[]{2.0 * DEG, -1.5 * DEG, 90.0 * DEG + 1.5 * DEG}) {
+            double residual = horizonResidual(tilt, warp, applied);
+            System.out.println("held at " + tilt / DEG + " deg: picture tilted " + residual / DEG + " deg");
+            // the test's sensor noise is about 10x a real accelerometer's, so this is pessimistic
+            assertTrue("horizon not level: " + residual / DEG, residual < 0.25 * DEG);
+        }
+        // a large tilt is levelled as far as allowed, and no further
+        double residual = horizonResidual(10.0 * DEG, warp, applied);
+        System.out.println("held at 10 deg: picture tilted " + residual / DEG + " deg, roll added " + applied[0] / DEG);
+        assertTrue(Math.abs(applied[0]) <= maxRoll * 1.01 && Math.abs(applied[0]) > 0.9 * maxRoll);
+        assertTrue(residual < 10.0 * DEG - 0.9 * maxRoll);
+    }
+
+    /** Where gravity (pointing down, in device coordinates) points in the camera's frames. */
+    private static double[] gravityInFrame(int sensorOrientation, boolean front, double gx, double gy, double gz) {
+        double[] a = ElsGravity.cameraAxes(sensorOrientation, front);
+        return new double[]{gx * a[0] + gy * a[1] + gz * a[2], gx * a[3] + gy * a[4] + gz * a[5], gx * a[6] + gy * a[7] + gz * a[8]};
+    }
+
+    @Test
+    public void testGravityAxes() {
+        double e = 1.0e-9;
+        // back camera, usual mounting (90): landscape with the phone's top to the left is the
+        // frame's own upright orientation, so down is the frame's down (+y)
+        double[] g = gravityInFrame(90, false, -1, 0, 0);
+        assertEquals(0.0, g[0], e);
+        assertEquals(1.0, g[1], e);
+        // held upright (portrait): the frame is on its side, down is the frame's +x
+        g = gravityInFrame(90, false, 0, -1, 0);
+        assertEquals(1.0, g[0], e);
+        assertEquals(0.0, g[1], e);
+        // pointing at the ground, phone flat with the screen up: down is straight ahead
+        g = gravityInFrame(90, false, 0, 0, -1);
+        assertEquals(1.0, g[2], e);
+        // a camera mounted the other way up (270): the same landscape hold is upside down
+        g = gravityInFrame(270, false, -1, 0, 0);
+        assertEquals(-1.0, g[1], e);
+        // front camera (270): portrait upright makes down the frame's -x; screen up looks at the sky
+        g = gravityInFrame(270, true, 0, -1, 0);
+        assertEquals(-1.0, g[0], e);
+        g = gravityInFrame(270, true, 0, 0, -1);
+        assertEquals(-1.0, g[2], e);
+        // always a right-handed set (x cross y = z), as the camera rays are
+        for(int o = 0; o < 360; o += 90) {
+            for(boolean front : new boolean[]{false, true}) {
+                double[] a = ElsGravity.cameraAxes(o, front);
+                assertEquals(a[6], a[1] * a[5] - a[2] * a[4], e);
+                assertEquals(a[7], a[2] * a[3] - a[0] * a[5], e);
+                assertEquals(a[8], a[0] * a[4] - a[1] * a[3], e);
+            }
+        }
     }
 }

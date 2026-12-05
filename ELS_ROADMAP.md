@@ -11,8 +11,8 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 2 | Capability report (Settings > ELS capability report) | Done, run on Redmi 12C |
 | 3 | Image quality: sharpening off, noise reduction, colour presets | Done except live preview of the look |
 | 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done: 29.4 fps at 2K, 30 fps Performance on the 12C |
-| 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | Done, needs testing on the 12C |
-| 6 | Rolling-shutter mesh warp and horizon lock | |
+| 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | Done: very good on the 12C, 27+ fps at 2K (after the readback fix, phone at 22% battery) |
+| 6 | Rolling-shutter mesh warp and horizon lock | Done, needs testing on the 12C |
 | 7 | Walk, Pan and Super Steady modes | |
 | 8 | Polish: thermal tuning, post-record pass, Auto mode | |
 
@@ -60,7 +60,31 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   newest finished copy, and if it falls behind, the oldest frame is recorded with the motion
   known so far instead of waiting. One more stored frame covers the readback delay (7 at 2K).
   The HUD shows "N late" if frames had to go out before their lookahead was ready.
-- Phase 6 gives each mesh row its own rotation (rolling shutter) and adds horizon lock.
+
+## Phase 6 notes (rolling shutter, horizon lock)
+
+- Rolling shutter: the sensor reads rows top to bottom over its readout time, so shake makes
+  the picture wobble ("jello") and pans lean. Each mesh vertex now gets the rotation of the
+  moment its input row was read: the frame's correction turned on by (row time offset x the
+  camera's rotation rate), the rate taken from the vision path either side of the frame. The
+  vertex's row depends on its own rotation, so it is solved in two rounds. Readout time comes
+  from the camera's capture results (SENSOR_ROLLING_SHUTTER_SKEW); if the camera doesn't
+  report it, half the frame interval is assumed (the HUD says "rs guessed"). The margin check
+  includes the bent outline.
+- Horizon lock: the accelerometer (read at 200 Hz, kept with timestamps so each frame gets the
+  readings from when it was captured) gives gravity in the camera's axes (from
+  SENSOR_ORIENTATION and facing). Gravity is averaged in world coordinates, two stages of 1.5 s:
+  vision gives the quick changes, the accelerometer removes slow drift, and walking sway
+  averages out. The steady camera is then rolled so gravity points straight down the picture
+  (or across it, for portrait clips: the axis is chosen at the start). It may add up to half
+  the roll the margin allows alone (about 3.3 degrees with 2K capture, less in Performance),
+  eased in softly, so the shake keeps most of the margin. Off when looking straight up/down.
+- Settings > Video: "ELS rolling-shutter correction" and "ELS horizon lock", both on by default.
+- HUD third line adds "rs N ms" (readout time used) and "level +N.N°" (roll added).
+- Tests: a synthetic rolling-shutter camera in a fast shaky pan (corrected frames match a steady
+  global-shutter view: 0.8 vs 5.3 grey levels uncorrected), the bent outline staying inside the
+  frame, horizon levelling (small tilts within 0.15 degrees even with exaggerated sensor noise;
+  10 degrees levelled by the allowed 3.3), and the accelerometer-to-camera axes.
 
 ## Redmi 12C findings (capability report, Dec 2026)
 

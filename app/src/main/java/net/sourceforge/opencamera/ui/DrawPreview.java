@@ -1946,6 +1946,12 @@ public class DrawPreview {
                 b.append(sep).append(status.tracking_points).append(" pts");
             if( status.analysis_ms >= 0.0f )
                 b.append(sep).append(String.format(Locale.US, "track %.0f ms", status.analysis_ms));
+            if( status.readout_ms > 0.0f )
+                b.append(sep).append(String.format(Locale.US, "rs %.0f ms", status.readout_ms));
+            else if( status.readout_ms == 0.0f )
+                b.append(sep).append("rs guessed");
+            if( !Float.isNaN(status.horizon_deg) )
+                b.append(sep).append(String.format(Locale.US, "level %+.1f\u00B0", status.horizon_deg));
             if( status.late_frames > 0 ) // the analysis couldn't keep up
                 b.append(sep).append(status.late_frames).append(" late");
             if( status.correction_used < 0.99f )

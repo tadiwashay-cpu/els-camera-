@@ -1495,6 +1495,8 @@ public class CameraController2 extends CameraController {
         boolean want_quality;
         boolean want_stabilize;
         boolean chose_stabilize;
+        boolean want_rolling_shutter;
+        boolean want_horizon;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
             chosen_mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
@@ -1504,6 +1506,8 @@ public class CameraController2 extends CameraController {
             want_stabilize = prefs.getBoolean(ElsRenderer.PREF_STABILIZE, ElsRenderer.PREF_STABILIZE_DEFAULT);
             // stabilization is on by default; only tell the user it can't run if they turned it on
             chose_stabilize = want_stabilize && prefs.contains(ElsRenderer.PREF_STABILIZE);
+            want_rolling_shutter = prefs.getBoolean(ElsRenderer.PREF_ROLLING_SHUTTER, ElsRenderer.PREF_ROLLING_SHUTTER_DEFAULT);
+            want_horizon = prefs.getBoolean(ElsRenderer.PREF_HORIZON, ElsRenderer.PREF_HORIZON_DEFAULT);
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to read ELS preference: " + e);
@@ -1556,7 +1560,22 @@ public class CameraController2 extends CameraController {
             // the recording size, crop less, as the crop is scaled up and softens the video
             double crop_zoom = renderer.getInputWidth() >= ElsRenderer.STABILIZE_CROP_ZOOM * renderer.getWidth() * 0.99 ?
                     ElsRenderer.STABILIZE_CROP_ZOOM : ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
-            stabilizing = renderer.startStabilization(getElsFocalNorm(), crop_zoom, target_fps);
+            // horizon lock: needs to know how the camera sits in the phone, so not for external cameras
+            ElsGravity gravity = null;
+            if( want_horizon && (characteristics_facing == Facing.FACING_BACK || characteristics_facing == Facing.FACING_FRONT) ) {
+                try {
+                    gravity = new ElsGravity(context, characteristics_sensor_orientation, characteristics_facing == Facing.FACING_FRONT);
+                    if( !gravity.start() ) {
+                        Log.e(TAG, "no accelerometer, no horizon lock");
+                        gravity = null;
+                    }
+                }
+                catch(RuntimeException e) {
+                    Log.e(TAG, "failed to start the accelerometer: " + e);
+                    gravity = null;
+                }
+            }
+            stabilizing = renderer.startStabilization(getElsFocalNorm(), crop_zoom, target_fps, want_rolling_shutter, gravity);
             if( !stabilizing ) {
                 Log.e(TAG, "ELS stabilization couldn't start");
                 if( chose_stabilize ) // e.g. 4K frames are too large to hold for the lookahead
@@ -1681,7 +1700,8 @@ public class CameraController2 extends CameraController {
             return new ElsStatus(renderer.getInputWidth(), renderer.getInputHeight(), renderer.getWidth(), renderer.getHeight(),
                     meter.getFps(), meter.getDroppedFrames(), meter.getProcessMs(),
                     renderer.isStabilizing(), renderer.getTrackingStatus(), renderer.getTrackingPoints(),
-                    renderer.getAnalysisMs(), renderer.getCorrectionFraction(), renderer.getLateFrames());
+                    renderer.getAnalysisMs(), renderer.getCorrectionFraction(), renderer.getLateFrames(),
+                    renderer.getReadoutMs(), renderer.getHorizonDeg());
         }
         return new ElsStatus(0, 0, 0, 0, els_camera_meter.getFps(), els_camera_meter.getDroppedFrames(), -1.0f);
     }
@@ -8685,6 +8705,13 @@ public class CameraController2 extends CameraController {
                 Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
                 if( timestamp != null )
                     els_camera_meter.onFrame(timestamp, -1);
+                // and the sensor's readout time, for the rolling-shutter correction
+                ElsRenderer renderer = els_renderer;
+                if( renderer != null ) {
+                    Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+                    if( skew != null )
+                        renderer.setReadoutSkew(skew);
+                }
             }
             // ELS: remember which sharpening mode the camera was asked for and really used, so we can
             // tell if it ignores EDGE_MODE_OFF

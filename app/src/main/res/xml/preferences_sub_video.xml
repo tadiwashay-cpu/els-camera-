@@ -25,6 +25,22 @@
         android:defaultValue="true"
         />
 
+    <SwitchPreference
+        android:key="preference_els_rolling_shutter"
+        android:title="@string/preference_els_rolling_shutter"
+        android:summary="@string/preference_els_rolling_shutter_summary"
+        android:defaultValue="true"
+        android:dependency="preference_els_stabilize"
+        />
+
+    <SwitchPreference
+        android:key="preference_els_horizon"
+        android:title="@string/preference_els_horizon"
+        android:summary="@string/preference_els_horizon_summary"
+        android:defaultValue="true"
+        android:dependency="preference_els_stabilize"
+        />
+
     <!-- ELS: GPU de-sharpen and colour stage for the recorded video -->
     <ListPreference
         android:key="preference_els_mode"

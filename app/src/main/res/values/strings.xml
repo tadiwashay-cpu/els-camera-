@@ -1163,6 +1163,10 @@
     <string name="els_stabilize_off">ELS stabilization: off</string>
     <string name="preference_els_stabilize">ELS stabilization</string>
     <string name="preference_els_stabilize_summary">Steadies recorded video by tracking the scene, with no gyroscope needed. The recording shows a slightly narrower view (the edges are the margin for corrections) and runs a fraction of a second behind the camera</string>
+    <string name="preference_els_rolling_shutter">ELS rolling-shutter correction</string>
+    <string name="preference_els_rolling_shutter_summary">Removes the jelly-like wobble that shake causes (the sensor reads its rows one after another). Uses the readout time the camera reports</string>
+    <string name="preference_els_horizon">ELS horizon lock</string>
+    <string name="preference_els_horizon_summary">Keeps the horizon level using the accelerometer, up to about 3 degrees of tilt (with Quality capture), so most of the margin stays for steadying</string>
     <string name="preference_els_crop_guide">Show ELS stabilization frame</string>
     <string name="preference_els_crop_guide_summary">With ELS stabilization on, show on the camera screen the area that will be recorded</string>
     <!-- short names for toasts, same order as preference_els_mode_values -->

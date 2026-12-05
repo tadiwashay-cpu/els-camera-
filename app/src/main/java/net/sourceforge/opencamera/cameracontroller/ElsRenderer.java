@@ -87,6 +87,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final String PREF_HUD = "preference_els_hud";
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
+    public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
+    public static final boolean PREF_ROLLING_SHUTTER_DEFAULT = true;
+    public static final String PREF_HORIZON = "preference_els_horizon";
+    public static final boolean PREF_HORIZON_DEFAULT = true;
     /** How much smaller the stabilized recording's view is than the camera frame: the margin
      *  the corrections use. 1.2 keeps 83% of the width; with 2560x1440 capture the 2133 pixel
      *  wide crop still has more pixels than the 1920 wide recording.
@@ -365,6 +369,20 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile float correctionFraction = 1.0f;
     private volatile int lookaheadFrames = 0;
     private volatile long lateFrames = 0; // recorded before their lookahead was complete
+    private volatile float readoutMs = -1.0f; // readout time used, -1 if no rolling-shutter correction, 0 if guessed
+    private volatile float horizonDeg = Float.NaN; // roll added by the horizon lock, NaN if off
+    // rolling shutter and horizon lock
+    /** The readout time to assume when the camera doesn't report it, as a fraction of the
+     *  frame interval: on the low side (correcting too little is better than too much).
+     */
+    private static final double DEFAULT_READOUT_FRACTION = 0.5;
+    private static final double GRAVITY_AVERAGING_SECONDS = 1.5; // per stage, see ElsPathSmoother
+    private volatile long readoutSkewNs = 0; // from the camera, 0 if not known
+    private boolean rollingShutter = false;
+    private ElsGravity gravity; // null if no horizon lock
+    private final double[] gravityCamera = new double[3];
+    private long nominalIntervalNs = 33333333L;
+    private long lastOutputTimestamp = 0;
 
     /** Converts the value stored in the preference to a mode. */
     public static int modeFromPref(String value) {
@@ -536,9 +554,15 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      * @param cropZoom   How much smaller the recorded view is than the camera frame (the margin
      *                   for corrections), e.g. 1.2.
      * @param frameRate  Expected frames per second, to size the lookahead.
+     * @param rollingShutter Whether to correct the rolling shutter's wobble (see
+     *                   setReadoutSkew()).
+     * @param gravity    For the horizon lock: an accelerometer reader already started, or null
+     *                   for no horizon lock. The renderer stops it when stabilization ends (or
+     *                   fails to start).
      * @return Whether stabilization is on.
      */
-    public boolean startStabilization(final double focalNorm, final double cropZoom, final int frameRate) {
+    public boolean startStabilization(final double focalNorm, final double cropZoom, final int frameRate,
+                                      final boolean rollingShutter, final ElsGravity gravity) {
         final CountDownLatch latch = new CountDownLatch(1);
         final boolean[] started = new boolean[1];
         // if we give up waiting, it must not start later: the caller has been told it's off
@@ -551,7 +575,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                     return;
                 }
                 try {
-                    initStabilizationGl(focalNorm, cropZoom, frameRate);
+                    initStabilizationGl(focalNorm, cropZoom, frameRate, rollingShutter, gravity);
                     started[0] = true;
                 }
                 catch(Throwable t) {
@@ -577,7 +601,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         }
         if( !finished )
             cancelled.set(true);
+        if( !(finished && started[0]) && gravity != null )
+            gravity.stop();
         return finished && started[0];
+    }
+
+    /** The sensor's readout time (first row to last), from the camera's capture results
+     *  (SENSOR_ROLLING_SHUTTER_SKEW), for the rolling-shutter correction. Any thread.
+     */
+    public void setReadoutSkew(long nanoseconds) {
+        readoutSkewNs = nanoseconds;
     }
 
     /**
@@ -647,6 +680,18 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      */
     public long getLateFrames() {
         return lateFrames;
+    }
+
+    /** The sensor readout time the rolling-shutter correction uses, in ms: -1 if it's off, 0 if
+     *  the camera doesn't report it (a typical value is assumed).
+     */
+    public float getReadoutMs() {
+        return readoutMs;
+    }
+
+    /** The roll the horizon lock added to the last frame, in degrees, or NaN if it's off. */
+    public float getHorizonDeg() {
+        return horizonDeg;
     }
 
     /** Stops processing and frees everything. Safe to call more than once. */
@@ -862,7 +907,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // ---- stabilization, on the GL thread unless noted ----
 
-    private void initStabilizationGl(double focalNorm, double cropZoom, int frameRate) {
+    private void initStabilizationGl(double focalNorm, double cropZoom, int frameRate, boolean rollingShutter, ElsGravity gravity) {
+        // owned from now on, so teardownStabilizationGl() stops it even if this fails
+        this.gravity = gravity;
         int inW = inputWidth, inH = inputHeight;
         if( inW < ANALYSIS_WIDTH )
             throw new RuntimeException("input too small for stabilization: " + inW + " x " + inH);
@@ -888,6 +935,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // ramps are per frame; scale them so they take the same time at any frame rate
         double perFrame = 30.0 / frameRate;
         smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12 * perFrame, 0.04 * perFrame);
+        // the horizon lock may use half the margin a roll alone could, leaving the rest for the
+        // shake (about 3 degrees with the 1.2x crop)
+        smoother.setHorizonLock(gravity != null, 0.5 * warp.maxRoll());
+        this.rollingShutter = rollingShutter;
+        nominalIntervalNs = 1000000000L / frameRate;
+        lastOutputTimestamp = 0;
+        readoutMs = rollingShutter ? 0.0f : -1.0f;
+        horizonDeg = gravity != null ? 0.0f : Float.NaN;
 
         copyProgram = buildProgram(VERTEX_SHADER, COPY_FRAGMENT_SHADER);
         copyPositionLoc = GLES20.glGetAttribLocation(copyProgram, "aPosition");
@@ -993,7 +1048,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         lookaheadFrames = lookahead;
         Log.d(TAG, "stabilization on: " + slots + " stored frames, lookahead " + lookahead + ", analysis " + analysisWidth + " x " + analysisHeight
                 + (gles3 ? ", async readback" : ", sync readback")
-                + ", focal " + focalNorm + ", crop " + cropZoom);
+                + ", focal " + focalNorm + ", crop " + cropZoom + ", rolling shutter " + rollingShutter
+                + ", horizon lock " + (gravity != null ? "up to " + Math.toDegrees(0.5 * warp.maxRoll()) + " deg" : "off"));
     }
 
     /** Allocates texture (width x height RGBA) and attaches it to framebuffer. */
@@ -1343,9 +1399,25 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         long start = System.nanoTime();
         long timestamp = ringTimestamp[slot];
         try {
+            // time since the previous frame, for the rolling shutter (the rate of rotation is per
+            // frame) and the gravity averaging
+            long interval = lastOutputTimestamp > 0 ? timestamp - lastOutputTimestamp : nominalIntervalNs;
+            if( interval < nominalIntervalNs / 2 || interval > 4 * nominalIntervalNs )
+                interval = nominalIntervalNs;
+            lastOutputTimestamp = timestamp;
+            if( rollingShutter ) {
+                long skew = readoutSkewNs;
+                boolean known = skew > 0 && skew < 2 * interval;
+                warp.setReadoutFraction(known ? skew / (double)interval : DEFAULT_READOUT_FRACTION);
+                readoutMs = known ? skew / 1.0e6f : 0.0f;
+            }
+            if( gravity != null && gravity.get(timestamp, gravityCamera) )
+                smoother.addGravity(index, gravityCamera, interval / (GRAVITY_AVERAGING_SECONDS * 1.0e9));
             double[] correction = smoother.correction(index);
             correctionFraction = (float)smoother.getFraction();
-            warp.meshTexCoords(correction, meshTexCoords);
+            if( gravity != null )
+                horizonDeg = (float)Math.toDegrees(smoother.getLastRoll());
+            warp.meshTexCoords(correction, rollingShutter ? smoother.getLastRate() : null, meshTexCoords);
             meshTexCoordBuffer.position(0);
             meshTexCoordBuffer.put(meshTexCoords);
             meshTexCoordBuffer.position(0);
@@ -1437,6 +1509,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             readbackBuffers = null;
             readbackFences = null;
             readbackFrame = null;
+        }
+        if( gravity != null ) {
+            gravity.stop();
+            gravity = null;
         }
         if( analysisThread != null ) {
             analysisThread.quitSafely();
