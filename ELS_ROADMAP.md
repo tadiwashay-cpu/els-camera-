@@ -12,8 +12,8 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 3 | Image quality: sharpening off, noise reduction, colour presets | Done except live preview of the look |
 | 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done: 29.4 fps at 2K, 30 fps Performance on the 12C |
 | 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | Done: very good on the 12C, 27+ fps at 2K (after the readback fix, phone at 22% battery) |
-| 6 | Rolling-shutter mesh warp and horizon lock | Done, needs testing on the 12C |
-| 7 | Walk, Pan and Super Steady modes | |
+| 6 | Rolling-shutter mesh warp and horizon lock | Done: wobble gone on the 12C |
+| 7 | Walk, Pan, Super Steady and Lock on point modes | Done, needs testing on the 12C |
 | 8 | Polish: thermal tuning, post-record pass, Auto mode | |
 | 9 | Light and colour engine: low-cost iPhone-style processing (plan below) | Last phase |
 
@@ -86,6 +86,41 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   global-shutter view: 0.8 vs 5.3 grey levels uncorrected), the bent outline staying inside the
   frame, horizon levelling (small tilts within 0.15 degrees even with exaggerated sensor noise;
   10 degrees levelled by the allowed 3.3), and the accelerometer-to-camera axes.
+
+## Phase 7 notes (stabilization modes, lock on a point)
+
+- Modes (Settings > Video > "ELS stabilization mode", or long-press the stabilization button).
+  Smoothing is set per axis (pitch, yaw, roll) in seconds, and the smoothing window is
+  symmetric, so steady movement passes through with no lag in every mode:
+
+  | Mode | Lookahead | Smoothing pitch / yaw / roll | Crop (Quality / Performance) |
+  |---|---|---|---|
+  | Standard | 0.15 s | 0.075 / 0.075 / 0.075 s | 1.2 / 1.1 |
+  | Walk | 0.4 s | 0.17 / 0.11 / 0.17 s | 1.2 / 1.1 |
+  | Pan | 0.4 s | 0.12 / 0.2 / 0.2 s | 1.2 / 1.1 |
+  | Super Steady | 0.5 s | 0.2 / 0.2 / 0.2 s | 1.33 / 1.2 |
+  | Lock on point | 0.4 s | 0.17 / 0.17 / 0.17 s | 1.25 / 1.15 |
+
+- Near the edge of the margin a stronger mode eases back to Standard smoothing first (seen
+  coming thanks to the lookahead), and only then is the correction itself reduced. So a
+  violent shake in Super Steady never looks worse than Standard.
+- Lock on point: while recording in that mode, tap the subject; double-tap releases it. The
+  analysis follows the point with pyramidal Lucas-Kanade on a 15x15 patch, checks it against
+  the patch as it looked when chosen (so it doesn't wander), and where the patch has no
+  detail (a plain wall, the sky, along an edge) assumes the point stays still in the scene.
+  The steady camera turns just enough to keep the point where it was in the picture, following
+  it smoothly (0.1 s) if it moves. A ring on the preview shows the point (dim if lost for now).
+- Memory: the longer lookaheads need up to 18 stored frames at 2560x1440. With OpenGL ES 3
+  (the 12C has it) frames are now stored as luma at full size plus colour at half size, 1.5
+  bytes a pixel instead of 4, within the same 104 MB. The de-ringing and softening of the look
+  now work on luma only. With OpenGL ES 2 the lookahead is shortened to what fits (the
+  smoothing is weakened to match).
+- HUD third line shows the mode and "locked" / "lock: point unclear" / "tap to lock".
+- Tests: walking bob (0.71 degrees: Standard leaves 0.47, Walk 0.07, with no lag in the turn),
+  Super Steady in a violent random shake (stays inside the frame, smoother than Standard), lock
+  on a still and a moving point (held within 0.04 degrees), and point tracking on synthetic
+  frames (within 0.18 pixels, for a point on a moving object and for still points on plain
+  and detailed areas).
 
 ## Redmi 12C findings (capability report, Dec 2026)
 

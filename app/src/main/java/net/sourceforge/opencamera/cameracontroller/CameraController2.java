@@ -1497,6 +1497,7 @@ public class CameraController2 extends CameraController {
         boolean chose_stabilize;
         boolean want_rolling_shutter;
         boolean want_horizon;
+        ElsStabilizeMode stabilize_mode;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
             chosen_mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
@@ -1508,6 +1509,7 @@ public class CameraController2 extends CameraController {
             chose_stabilize = want_stabilize && prefs.contains(ElsRenderer.PREF_STABILIZE);
             want_rolling_shutter = prefs.getBoolean(ElsRenderer.PREF_ROLLING_SHUTTER, ElsRenderer.PREF_ROLLING_SHUTTER_DEFAULT);
             want_horizon = prefs.getBoolean(ElsRenderer.PREF_HORIZON, ElsRenderer.PREF_HORIZON_DEFAULT);
+            stabilize_mode = ElsStabilizeMode.get(ElsStabilizeMode.fromPref(prefs.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT)));
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to read ELS preference: " + e);
@@ -1558,8 +1560,8 @@ public class CameraController2 extends CameraController {
         if( want_stabilize ) {
             // with spare pixels (Quality capture) use the full margin; when the camera writes only
             // the recording size, crop less, as the crop is scaled up and softens the video
-            double crop_zoom = renderer.getInputWidth() >= ElsRenderer.STABILIZE_CROP_ZOOM * renderer.getWidth() * 0.99 ?
-                    ElsRenderer.STABILIZE_CROP_ZOOM : ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
+            double crop_zoom = renderer.getInputWidth() >= stabilize_mode.cropZoom * renderer.getWidth() * 0.99 ?
+                    stabilize_mode.cropZoom : stabilize_mode.cropZoomSameSize;
             // horizon lock: needs to know how the camera sits in the phone, so not for external cameras
             ElsGravity gravity = null;
             if( want_horizon && (characteristics_facing == Facing.FACING_BACK || characteristics_facing == Facing.FACING_FRONT) ) {
@@ -1575,7 +1577,7 @@ public class CameraController2 extends CameraController {
                     gravity = null;
                 }
             }
-            stabilizing = renderer.startStabilization(getElsFocalNorm(), crop_zoom, target_fps, want_rolling_shutter, gravity);
+            stabilizing = renderer.startStabilization(getElsFocalNorm(), crop_zoom, target_fps, want_rolling_shutter, gravity, stabilize_mode);
             if( !stabilizing ) {
                 Log.e(TAG, "ELS stabilization couldn't start");
                 if( chose_stabilize ) // e.g. 4K frames are too large to hold for the lookahead
@@ -1590,7 +1592,7 @@ public class CameraController2 extends CameraController {
         els_renderer = renderer;
         StringBuilder message = new StringBuilder("ELS");
         if( stabilizing )
-            message.append(" stabilization on");
+            message.append(" stabilization on").append(stabilize_mode.id != ElsStabilizeMode.STANDARD ? " (" + stabilize_mode.name() + ")" : "");
         else if( mode == ElsRenderer.MODE_OFF )
             message.append(" capture");
         if( mode != ElsRenderer.MODE_OFF ) {
@@ -1693,15 +1695,37 @@ public class CameraController2 extends CameraController {
     }
 
     @Override
+    public boolean elsLockTarget(double u, double v) {
+        ElsRenderer renderer = els_renderer;
+        if( renderer == null || !renderer.isStabilizing() )
+            return false;
+        renderer.lockTarget(u, v);
+        return true;
+    }
+
+    @Override
+    public void elsClearTarget() {
+        ElsRenderer renderer = els_renderer;
+        if( renderer != null )
+            renderer.clearTarget();
+    }
+
+    @Override
     public ElsStatus getElsStatus() {
         ElsRenderer renderer = els_renderer;
         if( renderer != null ) {
             ElsFrameMeter meter = renderer.getMeter();
-            return new ElsStatus(renderer.getInputWidth(), renderer.getInputHeight(), renderer.getWidth(), renderer.getHeight(),
+            ElsStatus status = new ElsStatus(renderer.getInputWidth(), renderer.getInputHeight(), renderer.getWidth(), renderer.getHeight(),
                     meter.getFps(), meter.getDroppedFrames(), meter.getProcessMs(),
                     renderer.isStabilizing(), renderer.getTrackingStatus(), renderer.getTrackingPoints(),
                     renderer.getAnalysisMs(), renderer.getCorrectionFraction(), renderer.getLateFrames(),
                     renderer.getReadoutMs(), renderer.getHorizonDeg());
+            status.crop_zoom = renderer.getCropZoom();
+            status.stabilize_mode = renderer.getStabilizeMode();
+            status.target_status = renderer.getTargetStatus();
+            status.target_x = renderer.getTargetU();
+            status.target_y = renderer.getTargetV();
+            return status;
         }
         return new ElsStatus(0, 0, 0, 0, els_camera_meter.getFps(), els_camera_meter.getDroppedFrames(), -1.0f);
     }

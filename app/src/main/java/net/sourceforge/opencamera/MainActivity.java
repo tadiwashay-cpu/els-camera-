@@ -510,6 +510,15 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             }
         });
 
+        // ELS: long-press on the stabilization button chooses the stabilization mode
+        findViewById(R.id.els_stabilize).setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                mainUI.getOnScreenIcons().longClickedElsStabilize();
+                return true;
+            }
+        });
+
         // set up gallery button long click
         View galleryButton = findViewById(R.id.gallery);
         galleryButton.setOnLongClickListener(new View.OnLongClickListener() {

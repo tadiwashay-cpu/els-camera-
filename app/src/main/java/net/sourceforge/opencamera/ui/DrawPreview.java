@@ -99,6 +99,7 @@ public class DrawPreview {
     private String els_hud_line3; // stabilization tracking
     private boolean show_els_crop_guide; // stabilization on and its frame wanted on the preview
     private boolean els_quality_capture;
+    private net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode els_stabilize_mode = net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.get(0);
     private long els_guide_check_time;
     private boolean els_guide_size_ok;
     private boolean els_hud_warning;
@@ -691,6 +692,8 @@ public class DrawPreview {
                 && sharedPreferences.getBoolean("preference_els_crop_guide", true);
         els_quality_capture = net.sourceforge.opencamera.cameracontroller.ElsRenderer.CAPTURE_QUALITY.equals(sharedPreferences.getString(
                 net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_CAPTURE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_CAPTURE_DEFAULT));
+        els_stabilize_mode = net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.get(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.fromPref(
+                sharedPreferences.getString(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.PREF, net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.PREF_DEFAULT)));
         show_zoom_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowZoomPreferenceKey, true);
         show_battery_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowBatteryPreferenceKey, true);
 
@@ -1941,7 +1944,16 @@ public class DrawPreview {
                     tracking = "starting";
                     break;
             }
-            StringBuilder b = new StringBuilder("Stabilizing").append(sep).append(tracking);
+            StringBuilder b = new StringBuilder("Stabilizing");
+            if( status.stabilize_mode != net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.STANDARD )
+                b.append(" (").append(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.name(status.stabilize_mode)).append(")");
+            b.append(sep).append(tracking);
+            if( status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_TRACKED )
+                b.append(sep).append("locked");
+            else if( status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_PREDICTED )
+                b.append(sep).append("lock: point unclear");
+            else if( status.stabilize_mode == net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.LOCK )
+                b.append(sep).append("tap to lock");
             if( status.tracking_points > 0 )
                 b.append(sep).append(status.tracking_points).append(" pts");
             if( status.analysis_ms >= 0.0f )
@@ -1982,8 +1994,10 @@ public class DrawPreview {
             CameraController.ElsStatus status = camera_controller.getElsStatus();
             if( status == null || !status.stabilizing )
                 return;
-            zoom = status.capture_width >= net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM * status.output_width * 0.99 ?
-                    net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM : net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
+            drawElsLockReticle(canvas, status);
+            zoom = status.crop_zoom;
+            if( zoom < 1.0 )
+                return;
         }
         else {
             // getVideoProfile() does real work, so only check the resolution once a second
@@ -1995,7 +2009,7 @@ public class DrawPreview {
             }
             if( !els_guide_size_ok )
                 return;
-            zoom = els_quality_capture ? net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM : net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
+            zoom = els_quality_capture ? els_stabilize_mode.cropZoom : els_stabilize_mode.cropZoomSameSize;
         }
         float w = canvas.getWidth(), h = canvas.getHeight();
         float left = (float)(0.5 * w * (1.0 - 1.0 / zoom));
@@ -2014,6 +2028,31 @@ public class DrawPreview {
         canvas.drawLine(left, bottom, left, bottom - len, p);
         canvas.drawLine(right, bottom, right - len, bottom, p);
         canvas.drawLine(right, bottom, right, bottom - len, p);
+        p.setStyle(Paint.Style.FILL); // reset
+        p.setStrokeWidth(stroke_width); // reset
+        p.setAlpha(255); // reset
+    }
+
+    /** ELS lock on a point: a ring where the locked point is on the preview (which shows the
+     *  camera's live view): bright while it's followed, dim while it's only predicted.
+     */
+    private void drawElsLockReticle(Canvas canvas, CameraController.ElsStatus status) {
+        if( status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_NONE
+                || Float.isNaN(status.target_x) || Float.isNaN(status.target_y) )
+            return;
+        float [] pos = main_activity.getPreview().elsCameraFrameToPreview(status.target_x, status.target_y);
+        boolean followed = status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_TRACKED;
+        float radius = Math.min(canvas.getWidth(), canvas.getHeight()) * 0.04f;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(stroke_width * 2.0f);
+        p.setColor(followed ? Color.rgb(255, 214, 0) : Color.rgb(255, 140, 0));
+        p.setAlpha(followed ? 230 : 140);
+        canvas.drawCircle(pos[0], pos[1], radius, p);
+        float gap = radius * 0.45f;
+        canvas.drawLine(pos[0] - radius * 1.4f, pos[1], pos[0] - gap, pos[1], p);
+        canvas.drawLine(pos[0] + gap, pos[1], pos[0] + radius * 1.4f, pos[1], p);
+        canvas.drawLine(pos[0], pos[1] - radius * 1.4f, pos[0], pos[1] - gap, p);
+        canvas.drawLine(pos[0], pos[1] + gap, pos[0], pos[1] + radius * 1.4f, p);
         p.setStyle(Paint.Style.FILL); // reset
         p.setStrokeWidth(stroke_width); // reset
         p.setAlpha(255); // reset

@@ -91,15 +91,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final boolean PREF_ROLLING_SHUTTER_DEFAULT = true;
     public static final String PREF_HORIZON = "preference_els_horizon";
     public static final boolean PREF_HORIZON_DEFAULT = true;
-    /** How much smaller the stabilized recording's view is than the camera frame: the margin
-     *  the corrections use. 1.2 keeps 83% of the width; with 2560x1440 capture the 2133 pixel
-     *  wide crop still has more pixels than the 1920 wide recording.
-     */
-    public static final double STABILIZE_CROP_ZOOM = 1.2;
-    /** The crop when the camera writes only the recording size (Performance capture): smaller,
-     *  as the crop is scaled up to the recording size, which softens it.
-     */
-    public static final double STABILIZE_CROP_ZOOM_SAME_SIZE = 1.1;
+    // the crops (the margin for corrections) are per mode: see ElsStabilizeMode
 
     /** Whether frames of this size fit in the memory for stabilization (they don't for 4K). */
     public static boolean canStabilizeSize(int width, int height) {
@@ -196,6 +188,76 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             .replace("#extension GL_OES_EGL_image_external : require\n", "")
             .replace("samplerExternalOES", "sampler2D");
 
+    /** The colour look for compactly stored frames (OpenGL ES 3): luma in sTex at full size,
+     *  CbCr in sChroma at half size (full range BT.601). Halo removal and softening work on the
+     *  luma, which is where sharpening halos are; then the same look as FRAGMENT_SHADER.
+     */
+    private static final String FRAGMENT_SHADER_YCC =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
+            "precision mediump float;\n" +
+            "#endif\n" +
+            "varying vec2 vTex;\n" +
+            "uniform sampler2D sTex;\n" +
+            "uniform sampler2D sChroma;\n" +
+            "uniform vec2 uTexel;\n" +
+            "uniform float uDering;\n" +
+            "uniform float uSoften;\n" +
+            "uniform float uSat;\n" +
+            "uniform float uVib;\n" +
+            "uniform float uContrast;\n" +
+            "uniform float uWarm;\n" +
+            "uniform float uTint;\n" +
+            "uniform float uTone;\n" +
+            "void main() {\n" +
+            "    float y = texture2D(sTex, vTex).r;\n" +
+            "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
+            "        float l = texture2D(sTex, vTex - vec2(uTexel.x, 0.0)).r;\n" +
+            "        float r = texture2D(sTex, vTex + vec2(uTexel.x, 0.0)).r;\n" +
+            "        float up = texture2D(sTex, vTex - vec2(0.0, uTexel.y)).r;\n" +
+            "        float dn = texture2D(sTex, vTex + vec2(0.0, uTexel.y)).r;\n" +
+            "        float mn = min(min(l, r), min(up, dn));\n" +
+            "        float mx = max(max(l, r), max(up, dn));\n" +
+            "        y = mix(y, clamp(y, mn, mx), uDering);\n" +
+            "        y = mix(y, (l + r + up + dn) * 0.25, uSoften);\n" +
+            "    }\n" +
+            "    vec2 cc = texture2D(sChroma, vTex).rg - 0.5;\n" +
+            "    vec3 c = vec3(y + 1.402 * cc.y, y - 0.344136 * cc.x - 0.714136 * cc.y, y + 1.772 * cc.x);\n" +
+            FRAGMENT_SHADER.substring(FRAGMENT_SHADER.indexOf("    // white balance"));
+
+    /** Stores a camera frame's luma (OpenGL ES 3 compact storage, an R8 target). */
+    private static final String COPY_LUMA_FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
+            "precision mediump float;\n" +
+            "#endif\n" +
+            "varying vec2 vTex;\n" +
+            "uniform samplerExternalOES sTex;\n" +
+            "void main() {\n" +
+            "    gl_FragColor = vec4(dot(texture2D(sTex, vTex).rgb, vec3(0.299, 0.587, 0.114)), 0.0, 0.0, 1.0);\n" +
+            "}\n";
+
+    /** Stores a camera frame's CbCr at half size (an RG8 target). Each output pixel's centre
+     *  falls between four camera pixels, so the bilinear tap averages them.
+     */
+    private static final String COPY_CHROMA_FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
+            "precision mediump float;\n" +
+            "#endif\n" +
+            "varying vec2 vTex;\n" +
+            "uniform samplerExternalOES sTex;\n" +
+            "void main() {\n" +
+            "    vec3 c = texture2D(sTex, vTex).rgb;\n" +
+            "    float y = dot(c, vec3(0.299, 0.587, 0.114));\n" +
+            "    gl_FragColor = vec4((c.b - y) * 0.564334 + 0.5, (c.r - y) * 0.713267 + 0.5, 0.0, 1.0);\n" +
+            "}\n";
+
     /** Copies a camera frame into a stored frame, unchanged. Needs high precision: medium
      *  precision texture coordinates are off by over half a pixel across a 2560 pixel frame.
      */
@@ -251,8 +313,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // stabilization settings
     private static final int ANALYSIS_WIDTH = 640; // must be a multiple of 4
-    private static final long FRAME_MEMORY_BUDGET = 104L * 1024L * 1024L; // GPU memory for stored frames (7 at 2560x1440)
-    private static final double LOOKAHEAD_SECONDS = 0.15;
+    // GPU memory for stored frames: 7 RGBA frames at 2560x1440 (OpenGL ES 2), or 18 compact ones
+    // (OpenGL ES 3: luma plus half-size colour, 1.5 bytes a pixel), enough for a 0.5 s lookahead
+    private static final long FRAME_MEMORY_BUDGET = 104L * 1024L * 1024L;
     /** Stored frames beyond the lookahead: the frame arriving, the frame whose grey copy is on its
      *  way back from the GPU, and the frame being analysed.
      */
@@ -312,6 +375,19 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private ElsWarp warp;
     private ElsPathSmoother smoother;
     private int copyProgram = 0, analysisProgram = 0, warpProgram = 0;
+    private int chromaProgram = 0; // compact storage only
+    private int chromaPositionLoc, chromaTexCoordLoc, chromaTexMatrixLoc, chromaTexLoc;
+    private int wpChromaLoc = -1;
+    private boolean compact = false; // frames stored as luma + half-size CbCr (OpenGL ES 3)
+    private int[] ringChromaTextures, ringChromaFramebuffers; // compact storage only
+    private ElsStabilizeMode stabilizeMode = ElsStabilizeMode.get(ElsStabilizeMode.STANDARD);
+    private double targetSigmaFrames = 3.0;
+    private volatile double cropZoomUsed = 0.0;
+    // lock on a point
+    private int nextTargetId = 0; // GL thread
+    private volatile int activeTargetId = -1;
+    private volatile int targetStatus = ElsMotionEstimator.TARGET_NONE;
+    private volatile float targetU = Float.NaN, targetV = Float.NaN;
     private int copyPositionLoc, copyTexCoordLoc, copyTexMatrixLoc, copyTexLoc;
     private int anPositionLoc, anTexCoordLoc, anTexMatrixLoc, anTexLoc, anFrameMatrixLoc, anSizeLoc, anTapLoc;
     private int wpPositionLoc, wpTexCoordLoc, wpTexMatrixLoc, wpTexLoc, wpTexelLoc, wpDeringLoc, wpSoftenLoc, wpSatLoc, wpVibLoc,
@@ -559,10 +635,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      * @param gravity    For the horizon lock: an accelerometer reader already started, or null
      *                   for no horizon lock. The renderer stops it when stabilization ends (or
      *                   fails to start).
+     * @param mode       How strongly to smooth, and how far ahead to look (ElsStabilizeMode);
+     *                   the crop for it is cropZoom.
      * @return Whether stabilization is on.
      */
     public boolean startStabilization(final double focalNorm, final double cropZoom, final int frameRate,
-                                      final boolean rollingShutter, final ElsGravity gravity) {
+                                      final boolean rollingShutter, final ElsGravity gravity, final ElsStabilizeMode mode) {
         final CountDownLatch latch = new CountDownLatch(1);
         final boolean[] started = new boolean[1];
         // if we give up waiting, it must not start later: the caller has been told it's off
@@ -575,7 +653,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                     return;
                 }
                 try {
-                    initStabilizationGl(focalNorm, cropZoom, frameRate, rollingShutter, gravity);
+                    initStabilizationGl(focalNorm, cropZoom, frameRate, rollingShutter, gravity, mode);
                     started[0] = true;
                 }
                 catch(Throwable t) {
@@ -642,6 +720,72 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 Thread.currentThread().interrupt();
             }
         }
+    }
+
+    /**
+     * Lock on a point: keeps the scene point at (u, v) where it is in the recording, following
+     * it if it moves. Any thread; while stabilizing.
+     * @param u From 0 (left) to 1 (right) across the camera's frame, as the camera writes it (not
+     *          rotated for the display or mirrored).
+     * @param v From 0 (top) to 1 (bottom).
+     */
+    public void lockTarget(final double u, final double v) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if( released || !stabilize || estimator == null )
+                    return;
+                int id = nextTargetId++;
+                activeTargetId = id;
+                targetStatus = ElsMotionEstimator.TARGET_TRACKED;
+                targetU = (float)u;
+                targetV = (float)v;
+                estimator.setTarget(id, u * analysisWidth - 0.5, v * analysisHeight - 0.5);
+                Log.d(TAG, "lock on point " + id + " at " + u + ", " + v);
+            }
+        });
+    }
+
+    /** Stops locking on a point. Any thread. */
+    public void clearTarget() {
+        // on the GL thread, so it stays in order with lockTarget()
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                activeTargetId = -1;
+                targetStatus = ElsMotionEstimator.TARGET_NONE;
+                targetU = Float.NaN;
+                targetV = Float.NaN;
+                if( released || !stabilize || estimator == null )
+                    return;
+                estimator.clearTarget();
+                smoother.clearTarget();
+            }
+        });
+    }
+
+    /** One of ElsMotionEstimator's TARGET_ values for the locked point (TARGET_NONE if none). */
+    public int getTargetStatus() {
+        return targetStatus;
+    }
+
+    /** Where the locked point was last seen in the camera's frame (see lockTarget()), or NaN. */
+    public float getTargetU() {
+        return targetU;
+    }
+
+    public float getTargetV() {
+        return targetV;
+    }
+
+    /** The stabilization mode, one of ElsStabilizeMode's constants. */
+    public int getStabilizeMode() {
+        return stabilizeMode.id;
+    }
+
+    /** The crop zoom stabilization uses, or 0 if it's off. */
+    public double getCropZoom() {
+        return stabilizing ? cropZoomUsed : 0.0;
     }
 
     /** Whether frames are being stabilized. */
@@ -907,7 +1051,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // ---- stabilization, on the GL thread unless noted ----
 
-    private void initStabilizationGl(double focalNorm, double cropZoom, int frameRate, boolean rollingShutter, ElsGravity gravity) {
+    private void initStabilizationGl(double focalNorm, double cropZoom, int frameRate, boolean rollingShutter, ElsGravity gravity,
+                                     ElsStabilizeMode mode) {
         // owned from now on, so teardownStabilizationGl() stops it even if this fails
         this.gravity = gravity;
         int inW = inputWidth, inH = inputHeight;
@@ -920,10 +1065,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( frameRate <= 0 || frameRate > 240 )
             frameRate = 30;
 
-        // stored frames: enough for the lookahead plus the frames still on their way through the
-        // analysis, within the memory budget
-        long frameBytes = 4L * inW * inH;
-        int wantLookahead = Math.max(2, (int)Math.round(frameRate * LOOKAHEAD_SECONDS));
+        if( mode == null )
+            mode = ElsStabilizeMode.get(ElsStabilizeMode.STANDARD);
+        stabilizeMode = mode;
+
+        // stored frames: enough for the mode's lookahead plus the frames still on their way
+        // through the analysis, within the memory budget. With OpenGL ES 3 they're stored as luma
+        // plus half-size colour, 1.5 bytes a pixel instead of 4, so longer lookaheads fit
+        compact = gles3;
+        int chromaW = (inW + 1) / 2, chromaH = (inH + 1) / 2;
+        long frameBytes = compact ? (long)inW * inH + 2L * chromaW * chromaH : 4L * inW * inH;
+        int wantLookahead = Math.max(2, (int)Math.round(frameRate * mode.lookaheadSeconds));
         int slots = (int)Math.min(wantLookahead + EXTRA_SLOTS, FRAME_MEMORY_BUDGET / frameBytes);
         if( slots < 1 + EXTRA_SLOTS || !canStabilizeSize(inW, inH) )
             throw new RuntimeException("frames too large to store: " + inW + " x " + inH);
@@ -932,9 +1084,21 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         warp = new ElsWarp(inW, inH, focalNorm, cropZoom);
         if( !warp.fits(ElsMath.identity()) )
             throw new RuntimeException("no margin for stabilization, crop zoom " + cropZoom);
+        cropZoomUsed = warp.getCropZoom();
         // ramps are per frame; scale them so they take the same time at any frame rate
         double perFrame = 30.0 / frameRate;
-        smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12 * perFrame, 0.04 * perFrame);
+        // the mode's smoothing in frames; a Gaussian much wider than the lookahead would be cut
+        // off, so a lookahead shortened by memory weakens it
+        double[] sigma = new double[3];
+        for(int i = 0; i < 3; i++)
+            sigma[i] = Math.min(lookahead / 2.0, frameRate * mode.sigmaSeconds[i]);
+        smoother = new ElsPathSmoother(warp, lookahead, sigma, 0.12 * perFrame, 0.04 * perFrame);
+        smoother.setBaseSigma(Math.min(lookahead / 2.0, frameRate * ElsStabilizeMode.get(ElsStabilizeMode.STANDARD).sigmaSeconds[0]));
+        targetSigmaFrames = Math.max(1.0, frameRate * (mode.targetSigmaSeconds > 0.0 ? mode.targetSigmaSeconds : 0.1));
+        activeTargetId = -1;
+        targetStatus = ElsMotionEstimator.TARGET_NONE;
+        targetU = Float.NaN;
+        targetV = Float.NaN;
         // the horizon lock may use half the margin a roll alone could, leaving the rest for the
         // shake (about 3 degrees with the 1.2x crop)
         smoother.setHorizonLock(gravity != null, 0.5 * warp.maxRoll());
@@ -944,11 +1108,18 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         readoutMs = rollingShutter ? 0.0f : -1.0f;
         horizonDeg = gravity != null ? 0.0f : Float.NaN;
 
-        copyProgram = buildProgram(VERTEX_SHADER, COPY_FRAGMENT_SHADER);
+        copyProgram = buildProgram(VERTEX_SHADER, compact ? COPY_LUMA_FRAGMENT_SHADER : COPY_FRAGMENT_SHADER);
         copyPositionLoc = GLES20.glGetAttribLocation(copyProgram, "aPosition");
         copyTexCoordLoc = GLES20.glGetAttribLocation(copyProgram, "aTexCoord");
         copyTexMatrixLoc = GLES20.glGetUniformLocation(copyProgram, "uTexMatrix");
         copyTexLoc = GLES20.glGetUniformLocation(copyProgram, "sTex");
+        if( compact ) {
+            chromaProgram = buildProgram(VERTEX_SHADER, COPY_CHROMA_FRAGMENT_SHADER);
+            chromaPositionLoc = GLES20.glGetAttribLocation(chromaProgram, "aPosition");
+            chromaTexCoordLoc = GLES20.glGetAttribLocation(chromaProgram, "aTexCoord");
+            chromaTexMatrixLoc = GLES20.glGetUniformLocation(chromaProgram, "uTexMatrix");
+            chromaTexLoc = GLES20.glGetUniformLocation(chromaProgram, "sTex");
+        }
 
         analysisProgram = buildProgram(VERTEX_SHADER, ANALYSIS_FRAGMENT_SHADER);
         anPositionLoc = GLES20.glGetAttribLocation(analysisProgram, "aPosition");
@@ -959,7 +1130,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         anSizeLoc = GLES20.glGetUniformLocation(analysisProgram, "uSize");
         anTapLoc = GLES20.glGetUniformLocation(analysisProgram, "uTap");
 
-        warpProgram = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER_2D);
+        warpProgram = buildProgram(VERTEX_SHADER, compact ? FRAGMENT_SHADER_YCC : FRAGMENT_SHADER_2D);
+        wpChromaLoc = compact ? GLES20.glGetUniformLocation(warpProgram, "sChroma") : -1;
         wpPositionLoc = GLES20.glGetAttribLocation(warpProgram, "aPosition");
         wpTexCoordLoc = GLES20.glGetAttribLocation(warpProgram, "aTexCoord");
         wpTexMatrixLoc = GLES20.glGetUniformLocation(warpProgram, "uTexMatrix");
@@ -981,9 +1153,21 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         ringTimestamp = new long[slots];
         GLES20.glGenTextures(slots, ringTextures, 0);
         GLES20.glGenFramebuffers(slots, ringFramebuffers, 0);
+        if( compact ) {
+            ringChromaTextures = new int[slots];
+            ringChromaFramebuffers = new int[slots];
+            GLES20.glGenTextures(slots, ringChromaTextures, 0);
+            GLES20.glGenFramebuffers(slots, ringChromaFramebuffers, 0);
+        }
         for(int i = 0; i < slots; i++) {
             ringFrame[i] = -1;
-            makeRenderTarget(ringTextures[i], ringFramebuffers[i], inW, inH, GLES20.GL_LINEAR);
+            if( compact ) {
+                makeRenderTarget(ringTextures[i], ringFramebuffers[i], inW, inH, GLES20.GL_LINEAR, GLES30.GL_R8, GLES30.GL_RED);
+                makeRenderTarget(ringChromaTextures[i], ringChromaFramebuffers[i], chromaW, chromaH, GLES20.GL_LINEAR, GLES30.GL_RG8, GLES30.GL_RG);
+            }
+            else {
+                makeRenderTarget(ringTextures[i], ringFramebuffers[i], inW, inH, GLES20.GL_LINEAR);
+            }
         }
 
         // the small grey copy: four grey pixels per RGBA pixel
@@ -1046,7 +1230,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         stabilize = true;
         stabilizing = true;
         lookaheadFrames = lookahead;
-        Log.d(TAG, "stabilization on: " + slots + " stored frames, lookahead " + lookahead + ", analysis " + analysisWidth + " x " + analysisHeight
+        Log.d(TAG, "stabilization on: " + mode.name() + ", " + slots + (compact ? " compact" : " RGBA") + " stored frames, lookahead " + lookahead
+                + " (wanted " + wantLookahead + "), sigma " + sigma[0] + "/" + sigma[1] + "/" + sigma[2]
+                + ", analysis " + analysisWidth + " x " + analysisHeight
                 + (gles3 ? ", async readback" : ", sync readback")
                 + ", focal " + focalNorm + ", crop " + cropZoom + ", rolling shutter " + rollingShutter
                 + ", horizon lock " + (gravity != null ? "up to " + Math.toDegrees(0.5 * warp.maxRoll()) + " deg" : "off"));
@@ -1054,8 +1240,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     /** Allocates texture (width x height RGBA) and attaches it to framebuffer. */
     private static void makeRenderTarget(int texture, int framebuffer, int width, int height, int filter) {
+        makeRenderTarget(texture, framebuffer, width, height, filter, GLES20.GL_RGBA, GLES20.GL_RGBA);
+    }
+
+    /** As above with a texture format, e.g. GL_R8 and GL_RED (OpenGL ES 3). */
+    private static void makeRenderTarget(int texture, int framebuffer, int width, int height, int filter, int internalFormat, int format) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, GLES20.GL_UNSIGNED_BYTE, null);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, filter);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, filter);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
@@ -1144,6 +1335,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1i(copyTexLoc, 0);
             GLES20.glUniformMatrix4fv(copyTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
             drawQuad(copyPositionLoc, copyTexCoordLoc);
+            if( compact ) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ringChromaFramebuffers[slot]);
+                GLES20.glViewport(0, 0, (inputWidth + 1) / 2, (inputHeight + 1) / 2);
+                GLES20.glUseProgram(chromaProgram);
+                GLES20.glUniform1i(chromaTexLoc, 0);
+                GLES20.glUniformMatrix4fv(chromaTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+                drawQuad(chromaPositionLoc, chromaTexCoordLoc);
+            }
             ringFrame[slot] = index;
             ringTimestamp[slot] = timestamp;
 
@@ -1356,6 +1555,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     private void applyMotion(Motion motion) {
         smoother.addMotion(motion.from, motion.to, motion.result.rotation);
+        ElsMotionEstimator.Result result = motion.result;
+        int target = activeTargetId;
+        if( target >= 0 && result.targetId == target && result.targetStatus != ElsMotionEstimator.TARGET_NONE && result.targetRay != null ) {
+            smoother.addTarget(motion.to, target, result.targetRay, targetSigmaFrames);
+            targetStatus = result.targetStatus;
+            targetU = (float)((result.targetX + 0.5) / analysisWidth);
+            targetV = (float)((result.targetY + 0.5) / analysisHeight);
+        }
         trackingStatus = motion.result.status;
         trackingPoints = motion.result.inliers;
     }
@@ -1428,6 +1635,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringTextures[slot]);
             GLES20.glUniform1i(wpTexLoc, 0);
+            if( compact ) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringChromaTextures[slot]);
+                GLES20.glUniform1i(wpChromaLoc, 1);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            }
             GLES20.glUniformMatrix4fv(wpTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
             GLES20.glUniform2f(wpTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
             GLES20.glUniform1f(wpDeringLoc, params[P_DERING]);
@@ -1472,6 +1685,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private void teardownStabilizationGl() {
         stabilize = false;
         stabilizing = false;
+        activeTargetId = -1;
+        targetStatus = ElsMotionEstimator.TARGET_NONE;
         if( copyProgram != 0 ) {
             GLES20.glDeleteProgram(copyProgram);
             copyProgram = 0;
@@ -1483,6 +1698,18 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( warpProgram != 0 ) {
             GLES20.glDeleteProgram(warpProgram);
             warpProgram = 0;
+        }
+        if( chromaProgram != 0 ) {
+            GLES20.glDeleteProgram(chromaProgram);
+            chromaProgram = 0;
+        }
+        if( ringChromaFramebuffers != null ) {
+            GLES20.glDeleteFramebuffers(ringChromaFramebuffers.length, ringChromaFramebuffers, 0);
+            ringChromaFramebuffers = null;
+        }
+        if( ringChromaTextures != null ) {
+            GLES20.glDeleteTextures(ringChromaTextures.length, ringChromaTextures, 0);
+            ringChromaTextures = null;
         }
         if( ringFramebuffers != null ) {
             GLES20.glDeleteFramebuffers(ringFramebuffers.length, ringFramebuffers, 0);

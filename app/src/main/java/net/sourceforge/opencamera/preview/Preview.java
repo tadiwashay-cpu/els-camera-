@@ -698,9 +698,63 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         return handleSingleTouch(event, was_paused);
     }
 
+    // ELS lock on a point
+    private long els_lock_tap_time = -1;
+    private final ToastBoxer els_lock_toast = new ToastBoxer();
+
+    /** ELS: in the "Lock on point" stabilization mode while recording, a tap locks on the
+     *  tapped point and a double tap releases it. Tap to focus still happens as well, which
+     *  suits a locked subject.
+     */
+    private void elsLockTouch(MotionEvent event) {
+        if( !is_video || !isVideoRecording() || camera_controller == null )
+            return;
+        try {
+            android.content.SharedPreferences prefs = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext());
+            if( net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.fromPref(prefs.getString(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.PREF,
+                    net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.PREF_DEFAULT)) != net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.LOCK )
+                return;
+        }
+        catch(RuntimeException e) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if( els_lock_tap_time != -1 && now - els_lock_tap_time < ViewConfiguration.getDoubleTapTimeout() ) {
+            els_lock_tap_time = -1;
+            camera_controller.elsClearTarget();
+            showToast(els_lock_toast, R.string.els_lock_released, true);
+            return;
+        }
+        // camera coordinates (-1000 to 1000) are in the camera's own orientation, as ELS stores
+        // its frames
+        float [] coords = {event.getX(), event.getY()};
+        calculatePreviewToCameraMatrix();
+        preview_to_camera_matrix.mapPoints(coords);
+        double u = (coords[0] + 1000.0) / 2000.0, v = (coords[1] + 1000.0) / 2000.0;
+        if( u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 )
+            return;
+        if( camera_controller.elsLockTarget(u, v) ) {
+            if( els_lock_tap_time == -1 )
+                showToast(els_lock_toast, R.string.els_lock_locked, true);
+            els_lock_tap_time = now;
+        }
+    }
+
+    /** ELS: where a point of the camera's frame (0..1, top left first, in the camera's own
+     *  orientation) is on the preview, in view pixels.
+     */
+    public float [] elsCameraFrameToPreview(float u, float v) {
+        float [] coords = {u * 2000.0f - 1000.0f, v * 2000.0f - 1000.0f};
+        getCameraToPreviewMatrix().mapPoints(coords);
+        return coords;
+    }
+
     private boolean handleSingleTouch(MotionEvent event, boolean was_paused) {
         if( MyDebug.LOG )
             Log.d(TAG, "handleSingleTouch");
+
+        if( !was_paused )
+            elsLockTouch(event);
 
         if( !this.is_video && this.isTakingPhotoOrOnTimer() ) {
             // if video, okay to refocus when recording

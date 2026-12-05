@@ -17,6 +17,7 @@ import net.sourceforge.opencamera.PreferenceKeys;
 import net.sourceforge.opencamera.R;
 import net.sourceforge.opencamera.ToastBoxer;
 import net.sourceforge.opencamera.cameracontroller.ElsRenderer;
+import net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode;
 import net.sourceforge.opencamera.preview.ApplicationInterface;
 
 import java.util.Arrays;
@@ -117,11 +118,72 @@ public class OnScreenIcons {
         editor.apply();
         updateElsStabilizeIcon();
         String message = main_activity.getResources().getString(on ? R.string.els_stabilize_on : R.string.els_stabilize_off);
+        if( on )
+            message += "\n" + getElsStabilizeModeName() + ". " + main_activity.getResources().getString(R.string.els_stabilize_long_press_hint);
         if( !main_activity.getApplicationInterface().isVideoPref() )
             message += "\n" + main_activity.getResources().getString(R.string.els_look_video_only);
         main_activity.getPreview().showToast(els_look_toast, message, true);
         // the stabilization frame on the preview depends on this
         main_activity.getApplicationInterface().getDrawPreview().updateSettings();
+    }
+
+    private String getElsStabilizeModeName() {
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        int mode = ElsStabilizeMode.fromPref(sharedPreferences.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT));
+        return ElsStabilizeMode.name(mode);
+    }
+
+    /** ELS: long-press on the stabilization button chooses the stabilization mode (from the
+     *  next recording); choosing one also turns stabilization on.
+     */
+    public void longClickedElsStabilize() {
+        if( MyDebug.LOG )
+            Log.d(TAG, "longClickedElsStabilize");
+        main_activity.closePopup();
+        if( main_activity.getPreview().isVideoRecording() ) {
+            // the mode is set up when recording starts
+            main_activity.getPreview().showToast(els_look_toast, getElsStabilizeModeName(), true);
+            return;
+        }
+        final SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        int selected = ElsStabilizeMode.fromPref(sharedPreferences.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT));
+
+        AlertDialog.Builder alertDialog = new AlertDialog.Builder(main_activity);
+        alertDialog.setTitle(R.string.els_stabilize_mode_dialog_title);
+        alertDialog.setSingleChoiceItems(R.array.preference_els_stabilize_mode_entries, selected, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if( MyDebug.LOG )
+                    Log.d(TAG, "ELS stabilization mode chosen: " + which);
+                SharedPreferences.Editor editor = sharedPreferences.edit();
+                editor.putString(ElsStabilizeMode.PREF, ElsStabilizeMode.toPref(which));
+                editor.putBoolean(ElsRenderer.PREF_STABILIZE, true);
+                editor.apply();
+                updateElsStabilizeIcon();
+                dialog.dismiss();
+                String message = main_activity.getResources().getString(R.string.els_stabilize_button) + ": " + ElsStabilizeMode.name(which);
+                if( which == ElsStabilizeMode.LOCK )
+                    message += "\n" + main_activity.getResources().getString(R.string.els_lock_tap_hint);
+                if( !main_activity.getApplicationInterface().isVideoPref() )
+                    message += "\n" + main_activity.getResources().getString(R.string.els_look_video_only);
+                main_activity.getPreview().showToast(els_look_toast, message, true);
+                // the stabilization frame on the preview depends on the mode's crop
+                main_activity.getApplicationInterface().getDrawPreview().updateSettings();
+            }
+        });
+        alertDialog.setNegativeButton(android.R.string.cancel, null);
+
+        final AlertDialog alert = alertDialog.create();
+        alert.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface arg0) {
+                main_activity.setWindowFlagsForCamera();
+                main_activity.showPreview(true);
+            }
+        });
+        main_activity.showPreview(false);
+        main_activity.setWindowFlagsForSettings(true);
+        main_activity.showAlert(alert);
     }
 
     /** ELS: the content description says which look is selected. */

@@ -1167,6 +1167,27 @@
     <string name="preference_els_rolling_shutter_summary">Removes the jelly-like wobble that shake causes (the sensor reads its rows one after another). Uses the readout time the camera reports</string>
     <string name="preference_els_horizon">ELS horizon lock</string>
     <string name="preference_els_horizon_summary">Keeps the horizon level using the accelerometer, up to about 3 degrees of tilt (with Quality capture), so most of the margin stays for steadying</string>
+    <string name="preference_els_stabilize_mode">ELS stabilization mode</string>
+    <string name="els_stabilize_mode_dialog_title">ELS stabilization mode</string>
+    <!-- same order as preference_els_stabilize_mode_values and ElsStabilizeMode -->
+    <string-array name="preference_els_stabilize_mode_entries">
+        <item>Standard: removes hand shake, keeps your movement</item>
+        <item>Walk: smooths footstep bounce, turns stay crisp</item>
+        <item>Pan: even, level sweeps</item>
+        <item>Super Steady: as smooth as possible (more crop)</item>
+        <item>Lock on point: tap the screen while recording to hold that point in place</item>
+    </string-array>
+    <string-array name="preference_els_stabilize_mode_values" translatable="false">
+        <item>standard</item>
+        <item>walk</item>
+        <item>pan</item>
+        <item>super_steady</item>
+        <item>lock</item>
+    </string-array>
+    <string name="els_lock_tap_hint">Lock on point: tap what to hold in place once recording</string>
+    <string name="els_lock_locked">Locked on point: tap elsewhere to move it, double-tap to release</string>
+    <string name="els_lock_released">Lock released</string>
+    <string name="els_stabilize_long_press_hint">Long-press the button to choose the mode</string>
     <string name="preference_els_crop_guide">Show ELS stabilization frame</string>
     <string name="preference_els_crop_guide_summary">With ELS stabilization on, show on the camera screen the area that will be recorded</string>
     <!-- short names for toasts, same order as preference_els_mode_values -->

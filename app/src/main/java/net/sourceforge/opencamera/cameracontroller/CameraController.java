@@ -456,6 +456,11 @@ public abstract class CameraController {
         public final long late_frames; // frames recorded before their lookahead was ready
         public final float readout_ms; // sensor readout time used for the rolling shutter: -1 off, 0 guessed
         public final float horizon_deg; // roll added by the horizon lock, NaN if off
+        // Phase 7, set after construction
+        public double crop_zoom = 0.0; // the stabilization's crop, 0 if not stabilizing
+        public int stabilize_mode = 0; // one of ElsStabilizeMode's constants
+        public int target_status = 0; // one of ElsMotionEstimator's TARGET_ values
+        public float target_x = Float.NaN, target_y = Float.NaN; // lock on point: where the point is in the recording (0..1, top left first), NaN if none
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms) {
             this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f, 0, -1.0f, Float.NaN);
@@ -486,6 +491,18 @@ public abstract class CameraController {
      *  before stopping the video recorder, or the end of the clip is lost.
      */
     public void flushElsFrames() {
+    }
+
+    /** ELS lock on a point: keeps the scene point at (u, v) of the camera's frame (0..1, top left
+     *  first, in the camera's own orientation) where it is in the recording. Returns false if
+     *  stabilization isn't running.
+     */
+    public boolean elsLockTarget(double u, double v) {
+        return false;
+    }
+
+    /** ELS: stops locking on a point. */
+    public void elsClearTarget() {
     }
 
     /** ELS: returns the status for the recording HUD, or null if this camera API doesn't support it. */
