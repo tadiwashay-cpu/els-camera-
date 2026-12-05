@@ -1,0 +1,506 @@
+package net.sourceforge.opencamera.test;
+
+import net.sourceforge.opencamera.cameracontroller.ElsMath;
+import net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator;
+import net.sourceforge.opencamera.cameracontroller.ElsPathSmoother;
+import net.sourceforge.opencamera.cameracontroller.ElsWarp;
+
+import org.junit.Test;
+
+import java.util.Random;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+/** Tests the ELS stabilizer's maths on synthetic footage: a textured scene filmed by a camera
+ *  whose exact rotation is known, so the estimates can be checked against the truth.
+ */
+public class ElsStabilizationTest {
+    private static final double FOCAL_NORM = 0.65; // about a 75 degree wide lens, like the Redmi 12C
+    private static final double DEG = Math.PI / 180.0;
+
+    /** A scene far away (so only rotation matters): a texture on the plane z = 1 in world space. */
+    private static class Scene {
+        static final int SIZE = 2048;
+        static final double EXTENT = 1.6; // the texture covers x, y in [-EXTENT, EXTENT]
+        final float[] tex = new float[SIZE * SIZE];
+
+        Scene(long seed) {
+            Random random = new Random(seed);
+            for(int i = 0; i < tex.length; i++)
+                tex[i] = 110.0f;
+            // rectangles and discs of random greys give corners to track, like a real scene
+            for(int k = 0; k < 2500; k++) {
+                int x0 = random.nextInt(SIZE), y0 = random.nextInt(SIZE);
+                int size = 6 + random.nextInt(40);
+                float grey = 20 + random.nextInt(215);
+                boolean disc = random.nextBoolean();
+                for(int y = y0; y < Math.min(SIZE, y0 + size); y++) {
+                    for(int x = x0; x < Math.min(SIZE, x0 + size); x++) {
+                        if( disc ) {
+                            double dx = x - x0 - size / 2.0, dy = y - y0 - size / 2.0;
+                            if( dx * dx + dy * dy > size * size / 4.0 )
+                                continue;
+                        }
+                        tex[y * SIZE + x] = grey;
+                    }
+                }
+            }
+            // soften a little, as a lens would
+            float[] blurred = new float[tex.length];
+            for(int y = 1; y < SIZE - 1; y++) {
+                for(int x = 1; x < SIZE - 1; x++) {
+                    float sum = 0;
+                    for(int dy = -1; dy <= 1; dy++)
+                        for(int dx = -1; dx <= 1; dx++)
+                            sum += tex[(y + dy) * SIZE + x + dx];
+                    blurred[y * SIZE + x] = sum / 9.0f;
+                }
+            }
+            System.arraycopy(blurred, 0, tex, 0, tex.length);
+        }
+
+        /** Grey level seen along a world direction. */
+        double sample(double wx, double wy, double wz) {
+            if( wz <= 1.0e-6 )
+                return 0.0;
+            double u = (wx / wz + EXTENT) / (2.0 * EXTENT) * (SIZE - 1);
+            double v = (wy / wz + EXTENT) / (2.0 * EXTENT) * (SIZE - 1);
+            if( u < 0 || v < 0 || u >= SIZE - 1 || v >= SIZE - 1 )
+                return 0.0;
+            int iu = (int)u, iv = (int)v;
+            double au = u - iu, av = v - iv;
+            int i = iv * SIZE + iu;
+            return (1 - au) * (1 - av) * tex[i] + au * (1 - av) * tex[i + 1] + (1 - au) * av * tex[i + SIZE] + au * av * tex[i + SIZE + 1];
+        }
+
+        /**
+         * Renders what a camera with orientation q (camera to world) sees.
+         * @param objectShift if >= 0, a moving object (a patch of different texture) covers part
+         *                    of the frame, shifted by this many pixels.
+         */
+        double[] render(double[] q, int w, int h, double focalNorm, Random noise, double objectShift) {
+            double[] m = ElsMath.toMatrix(q);
+            double f = focalNorm * w;
+            double[] img = new double[w * h];
+            for(int y = 0; y < h; y++) {
+                for(int x = 0; x < w; x++) {
+                    double rx = (x + 0.5 - 0.5 * w) / f, ry = (y + 0.5 - 0.5 * h) / f;
+                    double wx = m[0] * rx + m[1] * ry + m[2];
+                    double wy = m[3] * rx + m[4] * ry + m[5];
+                    double wz = m[6] * rx + m[7] * ry + m[8];
+                    double value = sample(wx, wy, wz);
+                    if( objectShift >= 0.0 && x > 0.55 * w && x < 0.85 * w && y > 0.3 * h && y < 0.9 * h ) {
+                        // an object moving on its own, e.g. a person walking across
+                        value = sample(0.3 + (x + objectShift) / f, 0.2 + y / f, 1.0);
+                    }
+                    if( noise != null )
+                        value += noise.nextGaussian() * 2.0;
+                    img[y * w + x] = value;
+                }
+            }
+            return img;
+        }
+    }
+
+    private static byte[] toBytes(double[] img) {
+        byte[] out = new byte[img.length];
+        for(int i = 0; i < img.length; i++)
+            out[i] = (byte)Math.max(0, Math.min(255, (int)Math.round(img[i])));
+        return out;
+    }
+
+    /** The frame-to-frame motion as the estimator defines it: rays of frame a to rays of frame b. */
+    private static double[] trueMotion(double[] qa, double[] qb) {
+        return ElsMath.normalize(ElsMath.mul(ElsMath.conj(qb), qa));
+    }
+
+    private static double angleBetween(double[] a, double[] b) {
+        return ElsMath.angle(ElsMath.mul(ElsMath.conj(a), b));
+    }
+
+    @Test
+    public void testMath() {
+        double[] q = ElsMath.fromRotationVector(0.1, -0.2, 0.05);
+        double[] v = ElsMath.toRotationVector(q);
+        assertEquals(0.1, v[0], 1e-12);
+        assertEquals(-0.2, v[1], 1e-12);
+        assertEquals(0.05, v[2], 1e-12);
+        double[] back = ElsMath.fromMatrix(ElsMath.toMatrix(q));
+        assertTrue(angleBetween(q, back) < 1e-9);
+        // a matrix with a negative trace exercises the other branches of fromMatrix
+        double[] big = ElsMath.fromRotationVector(2.5, 1.0, -0.5);
+        assertTrue(angleBetween(big, ElsMath.fromMatrix(ElsMath.toMatrix(big))) < 1e-9);
+        // TRIAD recovers a rotation from two directions
+        double[] a1 = {0.1, 0.2, 1.0}, a2 = {-0.3, 0.1, 1.0};
+        normalize(a1);
+        normalize(a2);
+        double[] m = ElsMath.toMatrix(q);
+        double[] r = ElsMath.triad(a1, a2, ElsMath.apply(m, a1), ElsMath.apply(m, a2));
+        assertNotNull(r);
+        assertTrue(angleBetween(q, r) < 1e-9);
+        // solve3
+        double[] a = {4, 1, 0.5, 1, 3, 0.2, 0.5, 0.2, 2};
+        double[] x = ElsMath.solve3(a, new double[]{1, 2, 3});
+        assertNotNull(x);
+        assertEquals(1, 4 * x[0] + 1 * x[1] + 0.5 * x[2], 1e-12);
+        assertEquals(2, 1 * x[0] + 3 * x[1] + 0.2 * x[2], 1e-12);
+        assertEquals(3, 0.5 * x[0] + 0.2 * x[1] + 2 * x[2], 1e-12);
+        // scale
+        assertEquals(0.5 * ElsMath.angle(q), ElsMath.angle(ElsMath.scale(q, 0.5)), 1e-12);
+    }
+
+    private static void normalize(double[] v) {
+        double n = Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        v[0] /= n;
+        v[1] /= n;
+        v[2] /= n;
+    }
+
+    /** Runs the estimator over a sequence and returns {mean error, max error} in degrees. */
+    private static double[] runEstimator(double[][] path, boolean movingObject, int[] lostCount) {
+        int w = 640, h = 360;
+        Scene scene = new Scene(1);
+        Random noise = new Random(2);
+        ElsMotionEstimator estimator = new ElsMotionEstimator(w, h, FOCAL_NORM);
+        double sum = 0.0, max = 0.0;
+        long time = 0;
+        int n = 0;
+        for(int k = 0; k < path.length; k++) {
+            double[] img = scene.render(path[k], w, h, FOCAL_NORM, noise, movingObject ? 9.0 * k : -1.0);
+            ElsMotionEstimator.Result result = estimator.estimate(toBytes(img));
+            if( k == 0 ) {
+                assertEquals(ElsMotionEstimator.STATUS_NONE, result.status);
+                continue;
+            }
+            if( result.status == ElsMotionEstimator.STATUS_LOST ) {
+                lostCount[0]++;
+                continue;
+            }
+            double err = angleBetween(result.rotation, trueMotion(path[k - 1], path[k])) / DEG;
+            sum += err;
+            max = Math.max(max, err);
+            n++;
+            if( k > 3 )
+                time += result.timeNs;
+        }
+        System.out.println("estimator: mean error " + (sum / n) + " deg, max " + max + " deg, lost " + lostCount[0]
+                + ", mean time " + (time / 1.0e6 / (path.length - 4)) + " ms");
+        return new double[]{sum / n, max};
+    }
+
+    @Test
+    public void testEstimatorHandShake() {
+        // random hand shake in yaw, pitch and roll
+        Random random = new Random(3);
+        double[][] path = new double[40][];
+        double[] q = ElsMath.identity();
+        for(int k = 0; k < path.length; k++) {
+            double[] step = ElsMath.fromRotationVector(random.nextGaussian() * 0.6 * DEG, random.nextGaussian() * 0.6 * DEG, random.nextGaussian() * 0.3 * DEG);
+            q = ElsMath.normalize(ElsMath.mul(q, step));
+            path[k] = q;
+        }
+        int[] lost = {0};
+        double[] err = runEstimator(path, false, lost);
+        assertEquals(0, lost[0]);
+        assertTrue("mean error " + err[0], err[0] < 0.02);
+        assertTrue("max error " + err[1], err[1] < 0.08);
+    }
+
+    @Test
+    public void testEstimatorIgnoresMovingObject() {
+        // a gentle shake while an object crossing a fifth of the frame moves fast on its own
+        Random random = new Random(4);
+        double[][] path = new double[30][];
+        double[] q = ElsMath.identity();
+        for(int k = 0; k < path.length; k++) {
+            double[] step = ElsMath.fromRotationVector(random.nextGaussian() * 0.3 * DEG, random.nextGaussian() * 0.3 * DEG, random.nextGaussian() * 0.1 * DEG);
+            q = ElsMath.normalize(ElsMath.mul(q, step));
+            path[k] = q;
+        }
+        int[] lost = {0};
+        double[] err = runEstimator(path, true, lost);
+        assertEquals(0, lost[0]);
+        assertTrue("mean error " + err[0], err[0] < 0.03);
+        assertTrue("max error " + err[1], err[1] < 0.1);
+    }
+
+    @Test
+    public void testEstimatorFastPan() {
+        // a fast pan: 2.5 degrees per frame (75 degrees a second at 30 fps), with shake on top,
+        // then a sudden stop
+        Random random = new Random(5);
+        double[][] path = new double[40][];
+        double[] q = ElsMath.identity();
+        for(int k = 0; k < path.length; k++) {
+            double yaw = k < 30 ? 2.5 * DEG : 0.0;
+            double[] step = ElsMath.fromRotationVector(random.nextGaussian() * 0.2 * DEG, yaw + random.nextGaussian() * 0.2 * DEG, 0.0);
+            q = ElsMath.normalize(ElsMath.mul(q, step));
+            path[k] = q;
+        }
+        int[] lost = {0};
+        double[] err = runEstimator(path, false, lost);
+        assertEquals(0, lost[0]);
+        assertTrue("mean error " + err[0], err[0] < 0.03);
+        assertTrue("max error " + err[1], err[1] < 0.1);
+    }
+
+    @Test
+    public void testEstimatorFlatSceneIsLost() {
+        // a blank wall: nothing to track, must report lost and no motion rather than guess
+        ElsMotionEstimator estimator = new ElsMotionEstimator(640, 360, FOCAL_NORM);
+        byte[] blank = new byte[640 * 360];
+        java.util.Arrays.fill(blank, (byte)100);
+        estimator.estimate(blank);
+        ElsMotionEstimator.Result result = estimator.estimate(blank);
+        assertEquals(ElsMotionEstimator.STATUS_LOST, result.status);
+        assertTrue(ElsMath.angle(result.rotation) < 1e-12);
+    }
+
+    @Test
+    public void testLostFrameDuringPanKeepsMoving() {
+        // a steady pan with one unusable frame (e.g. motion blur) in the middle: the estimate for
+        // it must carry the pan on, not say the camera stopped (which would add a jolt)
+        int w = 640, h = 360;
+        Scene scene = new Scene(10);
+        ElsMotionEstimator estimator = new ElsMotionEstimator(w, h, FOCAL_NORM);
+        double[] step = ElsMath.fromRotationVector(0, 1.0 * DEG, 0);
+        double[] q = ElsMath.identity();
+        byte[] blank = new byte[w * h];
+        java.util.Arrays.fill(blank, (byte)100);
+        for(int k = 0; k < 12; k++) {
+            q = ElsMath.normalize(ElsMath.mul(q, step));
+            byte[] frame = k == 8 ? blank : toBytes(scene.render(q, w, h, FOCAL_NORM, null, -1.0));
+            ElsMotionEstimator.Result result = estimator.estimate(frame);
+            if( k == 8 ) {
+                assertEquals(ElsMotionEstimator.STATUS_LOST, result.status);
+                double err = angleBetween(result.rotation, ElsMath.conj(step)) / DEG;
+                assertTrue("lost frame should continue the pan, error " + err + " deg", err < 0.05);
+            }
+        }
+    }
+
+    /** A synthetic camera path: a steady pan plus hand tremor. Returns the orientations. */
+    private static double[][] panWithTremor(int frames, double panPerFrame, double tremorAmplitude) {
+        double[][] path = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double t = k / 30.0;
+            double yaw = panPerFrame * k + tremorAmplitude * (Math.sin(2 * Math.PI * 7.0 * t) + 0.6 * Math.sin(2 * Math.PI * 4.3 * t + 1.0));
+            double pitch = tremorAmplitude * (Math.sin(2 * Math.PI * 5.1 * t + 0.4) + 0.5 * Math.sin(2 * Math.PI * 9.0 * t));
+            double roll = 0.3 * tremorAmplitude * Math.sin(2 * Math.PI * 6.0 * t + 2.0);
+            // camera to world: yaw about y, then pitch about x, then roll about z
+            double[] q = ElsMath.mul(ElsMath.fromRotationVector(0, yaw, 0), ElsMath.mul(ElsMath.fromRotationVector(pitch, 0, 0), ElsMath.fromRotationVector(0, 0, roll)));
+            path[k] = ElsMath.normalize(q);
+        }
+        return path;
+    }
+
+    /** Feeds a path to a smoother and returns the virtual (stabilized) orientations. */
+    private static double[][] smooth(double[][] path, ElsWarp warp, int lookahead, boolean[] alwaysFits) {
+        ElsPathSmoother smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12, 0.04);
+        double[][] virtual = new double[path.length][];
+        int next = 0;
+        for(int k = 0; k < path.length; k++) {
+            smoother.addMotion(k - 1, k, k == 0 ? ElsMath.identity() : trueMotion(path[k - 1], path[k]));
+            // like ElsRenderer: draw a frame once lookahead frames after it are known
+            while( next <= k - lookahead ) {
+                double[] c = smoother.correction(next);
+                if( !warp.fits(c) )
+                    alwaysFits[0] = false;
+                // steady camera to world = real camera to world * (steady rays to real rays)
+                virtual[next] = ElsMath.mul(path[next], c);
+                next++;
+            }
+        }
+        return virtual;
+    }
+
+    /** Angle between consecutive frames' steps: how much the motion jerks (second difference). */
+    private static double jitter(double[][] path, int from, int to) {
+        double sum = 0.0;
+        int n = 0;
+        for(int k = from + 1; k < to - 1; k++) {
+            if( path[k - 1] == null || path[k + 1] == null )
+                continue;
+            double[] step1 = ElsMath.mul(ElsMath.conj(path[k - 1]), path[k]);
+            double[] step2 = ElsMath.mul(ElsMath.conj(path[k]), path[k + 1]);
+            double a = angleBetween(step1, step2);
+            sum += a * a;
+            n++;
+        }
+        return Math.sqrt(sum / n);
+    }
+
+    @Test
+    public void testSmootherRemovesTremorWithoutLag() {
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, 1.2);
+        int lookahead = 4;
+        double pan = 0.5 * DEG;
+        double[][] path = panWithTremor(150, pan, 0.25 * DEG);
+        boolean[] fits = {true};
+        double[][] virtual = smooth(path, warp, lookahead, fits);
+        assertTrue("crop left the frame", fits[0]);
+        double before = jitter(path, 10, 140);
+        double after = jitter(virtual, 10, 140);
+        System.out.println("tremor jitter: before " + before / DEG + " deg, after " + after / DEG + " deg (" + (100 * (1 - after / before)) + "% removed)");
+        assertTrue("jitter not reduced enough: " + after / before, after < 0.25 * before);
+        // no lag: during the pan the steady camera points where the pan points, on average
+        double meanYawError = 0.0;
+        int n = 0;
+        for(int k = 10; k < 140; k++) {
+            if( virtual[k] == null )
+                continue;
+            // the steady camera relative to the ideal pan line
+            double[] rel = ElsMath.mul(ElsMath.conj(ElsMath.fromRotationVector(0, pan * k, 0)), virtual[k]);
+            meanYawError += ElsMath.toRotationVector(rel)[1];
+            n++;
+        }
+        meanYawError /= n;
+        System.out.println("mean yaw offset from pan line: " + meanYawError / DEG + " deg");
+        assertTrue("steady path lags the pan: " + meanYawError / DEG, Math.abs(meanYawError) < 0.05 * DEG);
+    }
+
+    @Test
+    public void testSmootherStaysInsideFrame() {
+        // violent shake (several degrees): the correction must be limited, never showing the edge
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, 1.2);
+        Random random = new Random(6);
+        double[][] path = new double[200][];
+        double[] q = ElsMath.identity();
+        for(int k = 0; k < path.length; k++) {
+            double s = (k > 50 && k < 80) ? 4.0 * DEG : 0.5 * DEG;
+            q = ElsMath.normalize(ElsMath.mul(q, ElsMath.fromRotationVector(random.nextGaussian() * s, random.nextGaussian() * s, random.nextGaussian() * s * 0.5)));
+            path[k] = q;
+        }
+        boolean[] fits = {true};
+        smooth(path, warp, 4, fits);
+        assertTrue("crop left the frame", fits[0]);
+    }
+
+    @Test
+    public void testWarpShowsTheSteadyCameraView() {
+        // render the real camera's input frame, warp it with a known correction, and compare with
+        // a direct render from the steady camera: they must match
+        Scene scene = new Scene(7);
+        int inW = 960, inH = 540, outW = 640, outH = 360;
+        double zoom = 1.2;
+        double[] real = ElsMath.fromRotationVector(0.8 * DEG, -1.5 * DEG, 1.2 * DEG);
+        double[] steady = ElsMath.identity();
+        double[] input = scene.render(real, inW, inH, FOCAL_NORM, null, -1.0);
+        ElsWarp warp = new ElsWarp(inW, inH, FOCAL_NORM, zoom);
+        double[] correction = ElsMath.mul(ElsMath.conj(real), steady); // virtual rays to real rays
+        assertTrue(warp.fits(correction));
+        // the steady camera with the output's narrower view: same focal length in input pixels,
+        // so in output pixels it is scaled by outW / cropWidth = outW * zoom / inW
+        double outFocalNorm = FOCAL_NORM * zoom;
+        double[] expected = scene.render(steady, outW, outH, outFocalNorm, null, -1.0);
+        double[] m = ElsMath.toMatrix(correction);
+        double[] p = new double[2];
+        double sum = 0.0;
+        int n = 0;
+        for(int y = 0; y < outH; y++) {
+            for(int x = 0; x < outW; x++) {
+                double u = (x + 0.5) / outW;
+                double v = 1.0 - (y + 0.5) / outH; // GL's v is up
+                assertTrue(warp.mapToInput(m, u, v, p));
+                double value = bilinear(input, inW, inH, p[0] - 0.5, p[1] - 0.5);
+                sum += Math.abs(value - expected[y * outW + x]);
+                n++;
+            }
+        }
+        double mean = sum / n;
+        System.out.println("warp vs steady camera: mean difference " + mean + " grey levels");
+        assertTrue("warp doesn't match the steady view: " + mean, mean < 4.0);
+
+        // and with no correction, the output is just the centred crop: different from the
+        // steady view, so the check above means something
+        double[] identity = ElsMath.toMatrix(ElsMath.identity());
+        sum = 0.0;
+        for(int y = 0; y < outH; y++) {
+            for(int x = 0; x < outW; x++) {
+                warp.mapToInput(identity, (x + 0.5) / outW, 1.0 - (y + 0.5) / outH, p);
+                sum += Math.abs(bilinear(input, inW, inH, p[0] - 0.5, p[1] - 0.5) - expected[y * outW + x]);
+            }
+        }
+        System.out.println("uncorrected vs steady camera: mean difference " + sum / n);
+        assertTrue(sum / n > 4.0 * mean);
+    }
+
+    private static double bilinear(double[] img, int w, int h, double x, double y) {
+        x = Math.max(0, Math.min(w - 1.001, x));
+        y = Math.max(0, Math.min(h - 1.001, y));
+        int ix = (int)x, iy = (int)y;
+        double ax = x - ix, ay = y - iy;
+        int i = iy * w + ix;
+        return (1 - ax) * (1 - ay) * img[i] + ax * (1 - ay) * img[i + 1] + (1 - ax) * ay * img[i + w] + ax * ay * img[i + w + 1];
+    }
+
+    @Test
+    public void testMeshMatchesExactWarp() {
+        // the GPU draws the warp as a 16x16 mesh and interpolates linearly inside each cell;
+        // check that is close enough to the exact mapping, for a large correction
+        int inW = 2560, inH = 1440;
+        ElsWarp warp = new ElsWarp(inW, inH, FOCAL_NORM, 1.2);
+        double[] q = ElsMath.fromRotationVector(1.5 * DEG, 3.0 * DEG, 2.0 * DEG);
+        assertTrue(warp.fits(q));
+        int g = ElsWarp.GRID;
+        float[] tc = new float[(g + 1) * (g + 1) * 2];
+        warp.meshTexCoords(q, tc);
+        double[] m = ElsMath.toMatrix(q);
+        double[] p = new double[2];
+        double maxError = 0.0;
+        for(int iy = 0; iy <= 200; iy++) {
+            for(int ix = 0; ix <= 200; ix++) {
+                double u = ix / 200.0, v = iy / 200.0;
+                int col = Math.min(g - 1, (int)(u * g)), row = Math.min(g - 1, (int)(v * g));
+                double fu = u * g - col, fv = v * g - row;
+                // the two triangles of a cell: (a, b, c) and (b, d, c), split along b-c
+                int a = row * (g + 1) + col, b = a + 1, c = a + g + 1, d = c + 1;
+                double s, t;
+                if( fu + fv <= 1.0 ) {
+                    s = tc[2 * a] + fu * (tc[2 * b] - tc[2 * a]) + fv * (tc[2 * c] - tc[2 * a]);
+                    t = tc[2 * a + 1] + fu * (tc[2 * b + 1] - tc[2 * a + 1]) + fv * (tc[2 * c + 1] - tc[2 * a + 1]);
+                }
+                else {
+                    s = tc[2 * d] + (1 - fu) * (tc[2 * c] - tc[2 * d]) + (1 - fv) * (tc[2 * b] - tc[2 * d]);
+                    t = tc[2 * d + 1] + (1 - fu) * (tc[2 * c + 1] - tc[2 * d + 1]) + (1 - fv) * (tc[2 * b + 1] - tc[2 * d + 1]);
+                }
+                warp.mapToInput(m, u, v, p);
+                double ex = s * inW - p[0];
+                double ey = (1.0 - t) * inH - p[1];
+                maxError = Math.max(maxError, Math.hypot(ex, ey));
+            }
+        }
+        System.out.println("mesh vs exact warp: max error " + maxError + " input pixels");
+        assertTrue("mesh error too large: " + maxError, maxError < 0.25);
+    }
+
+    @Test
+    public void testEndToEnd() {
+        // shaky footage through estimator + smoother: the result must be much steadier than the
+        // input, measured against the true camera path
+        int w = 640, h = 360;
+        Scene scene = new Scene(8);
+        Random noise = new Random(9);
+        double[][] path = panWithTremor(75, 0.3 * DEG, 0.3 * DEG);
+        ElsMotionEstimator estimator = new ElsMotionEstimator(w, h, FOCAL_NORM);
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, 1.2);
+        int lookahead = 4;
+        ElsPathSmoother smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12, 0.04);
+        double[][] virtual = new double[path.length][];
+        int next = 0;
+        for(int k = 0; k < path.length; k++) {
+            ElsMotionEstimator.Result result = estimator.estimate(toBytes(scene.render(path[k], w, h, FOCAL_NORM, noise, -1.0)));
+            smoother.addMotion(k - 1, k, result.rotation);
+            while( next <= k - lookahead ) {
+                virtual[next] = ElsMath.mul(path[next], smoother.correction(next));
+                next++;
+            }
+        }
+        double before = jitter(path, 8, 70);
+        double after = jitter(virtual, 8, 70);
+        System.out.println("end to end jitter: before " + before / DEG + " deg, after " + after / DEG + " deg");
+        assertTrue("not steady enough: " + after / before, after < 0.3 * before);
+    }
+}

@@ -1493,25 +1493,39 @@ public class CameraController2 extends CameraController {
         int mode;
         float [] params;
         boolean want_quality;
+        boolean want_stabilize;
+        boolean chose_stabilize;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
             chosen_mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
             mode = resolveElsMode(chosen_mode);
             params = ElsRenderer.readParams(prefs, mode);
             want_quality = ElsRenderer.CAPTURE_QUALITY.equals(prefs.getString(ElsRenderer.PREF_CAPTURE, ElsRenderer.PREF_CAPTURE_DEFAULT));
+            want_stabilize = prefs.getBoolean(ElsRenderer.PREF_STABILIZE, ElsRenderer.PREF_STABILIZE_DEFAULT);
+            // stabilization is on by default; only tell the user it can't run if they turned it on
+            chose_stabilize = want_stabilize && prefs.contains(ElsRenderer.PREF_STABILIZE);
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to read ELS preference: " + e);
             return recorder_surface;
         }
-        if( mode == ElsRenderer.MODE_OFF && !want_quality ) {
+        if( mode == ElsRenderer.MODE_OFF && !want_quality && !want_stabilize ) {
             return recorder_surface;
         }
         if( want_video_high_speed || sessionType == SessionType.SESSIONTYPE_EXTENSION ) {
-            // only tell the user if they picked a look themselves
-            if( mode != ElsRenderer.MODE_OFF && chosen_mode != ElsRenderer.MODE_AUTO )
-                showElsToast("ELS look is not available in this video mode");
+            // only tell the user if they picked a look or stabilization themselves
+            if( chose_stabilize || (mode != ElsRenderer.MODE_OFF && chosen_mode != ElsRenderer.MODE_AUTO) )
+                showElsToast("ELS is not available in this video mode");
             return recorder_surface;
+        }
+        if( want_stabilize && camera_settings.video_stabilization ) {
+            // the camera's own stabilization already moves the picture about, which would confuse
+            // ELS's motion analysis: use one or the other
+            if( chose_stabilize )
+                showElsToast("ELS stabilization is off because the camera's video stabilization is on (Settings > Video)");
+            want_stabilize = false;
+            if( mode == ElsRenderer.MODE_OFF && !want_quality )
+                return recorder_surface;
         }
         ElsRenderer renderer;
         try {
@@ -1536,25 +1550,41 @@ public class CameraController2 extends CameraController {
                 capture_size = null;
             }
         }
-        if( mode == ElsRenderer.MODE_OFF && capture_size == null ) {
+        boolean stabilizing = false;
+        if( want_stabilize ) {
+            // with spare pixels (Quality capture) use the full margin; when the camera writes only
+            // the recording size, crop less, as the crop is scaled up and softens the video
+            double crop_zoom = renderer.getInputWidth() >= ElsRenderer.STABILIZE_CROP_ZOOM * renderer.getWidth() * 0.99 ?
+                    ElsRenderer.STABILIZE_CROP_ZOOM : ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
+            stabilizing = renderer.startStabilization(getElsFocalNorm(), crop_zoom, target_fps);
+            if( !stabilizing ) {
+                Log.e(TAG, "ELS stabilization couldn't start");
+                if( chose_stabilize ) // e.g. 4K frames are too large to hold for the lookahead
+                    showElsToast("ELS stabilization isn't available at this resolution, recording without it");
+            }
+        }
+        if( mode == ElsRenderer.MODE_OFF && capture_size == null && !stabilizing ) {
             // nothing for the GPU stage to do
             renderer.release();
             return recorder_surface;
         }
         els_renderer = renderer;
-        StringBuilder message = new StringBuilder();
-        if( mode == ElsRenderer.MODE_OFF )
-            message.append("ELS capture");
-        else if( chosen_mode == ElsRenderer.MODE_AUTO )
-            message.append("ELS: camera is still sharpening, applying de-sharpen");
-        else
-            message.append("ELS: ").append(ElsRenderer.modeName(mode));
-        message.append(mode == ElsRenderer.MODE_OFF ? ": " : " (");
+        StringBuilder message = new StringBuilder("ELS");
+        if( stabilizing )
+            message.append(" stabilization on");
+        else if( mode == ElsRenderer.MODE_OFF )
+            message.append(" capture");
+        if( mode != ElsRenderer.MODE_OFF ) {
+            message.append(stabilizing ? ", " : ": ");
+            if( chosen_mode == ElsRenderer.MODE_AUTO )
+                message.append("camera is still sharpening, applying de-sharpen");
+            else
+                message.append(ElsRenderer.modeName(mode));
+        }
+        message.append(" (");
         if( capture_size != null )
             message.append(capture_size.getWidth()).append("x").append(capture_size.getHeight()).append(" \u2192 ");
-        message.append(renderer.getWidth()).append("x").append(renderer.getHeight());
-        if( mode != ElsRenderer.MODE_OFF )
-            message.append(")");
+        message.append(renderer.getWidth()).append("x").append(renderer.getHeight()).append(")");
         showElsToast(message.toString());
         return renderer.getInputSurface();
     }
@@ -1600,13 +1630,58 @@ public class CameraController2 extends CameraController {
         return best;
     }
 
+    /** ELS: the lens focal length divided by the width of the image, including any zoom, for
+     *  the stabilizer's camera model. The video stream is assumed to use the sensor's full width
+     *  (true for 16:9 video from a 4:3 sensor). Falls back to a typical phone lens if the camera
+     *  doesn't say; the stabilizer only needs it roughly right.
+     */
+    private double getElsFocalNorm() {
+        double norm = 0.65; // about a 75 degree wide view
+        try {
+            float [] focal_lengths = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            android.util.SizeF physical = characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            Rect active = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            android.util.Size pixel_array = characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+            if( focal_lengths != null && focal_lengths.length > 0 && physical != null && physical.getWidth() > 0.0f ) {
+                double sensor_width = physical.getWidth();
+                if( active != null && pixel_array != null && pixel_array.getWidth() > 0 )
+                    sensor_width *= active.width() / (double)pixel_array.getWidth();
+                double value = focal_lengths[0] / sensor_width;
+                if( value > 0.3 && value < 3.0 )
+                    norm = value;
+            }
+            float zoom = 1.0f;
+            if( camera_settings.has_control_zoom_ratio )
+                zoom = camera_settings.control_zoom_ratio;
+            else if( camera_settings.scalar_crop_region != null && active != null && camera_settings.scalar_crop_region.width() > 0 )
+                zoom = active.width() / (float)camera_settings.scalar_crop_region.width();
+            if( zoom >= 0.3f && zoom < 100.0f ) // below 1 for an ultra-wide on some phones
+                norm *= zoom;
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to read focal length: " + e);
+        }
+        if( MyDebug.LOG )
+            Log.d(TAG, "ELS focal length / image width: " + norm);
+        return norm;
+    }
+
+    @Override
+    public void flushElsFrames() {
+        ElsRenderer renderer = els_renderer;
+        if( renderer != null )
+            renderer.flush();
+    }
+
     @Override
     public ElsStatus getElsStatus() {
         ElsRenderer renderer = els_renderer;
         if( renderer != null ) {
             ElsFrameMeter meter = renderer.getMeter();
             return new ElsStatus(renderer.getInputWidth(), renderer.getInputHeight(), renderer.getWidth(), renderer.getHeight(),
-                    meter.getFps(), meter.getDroppedFrames(), meter.getProcessMs());
+                    meter.getFps(), meter.getDroppedFrames(), meter.getProcessMs(),
+                    renderer.isStabilizing(), renderer.getTrackingStatus(), renderer.getTrackingPoints(),
+                    renderer.getAnalysisMs(), renderer.getCorrectionFraction());
         }
         return new ElsStatus(0, 0, 0, 0, els_camera_meter.getFps(), els_camera_meter.getDroppedFrames(), -1.0f);
     }

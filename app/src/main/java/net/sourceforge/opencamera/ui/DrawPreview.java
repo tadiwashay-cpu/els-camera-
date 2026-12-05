@@ -96,6 +96,11 @@ public class DrawPreview {
     private boolean show_els_hud_pref;
     private String els_hud_line1;
     private String els_hud_line2;
+    private String els_hud_line3; // stabilization tracking
+    private boolean show_els_crop_guide; // stabilization on and its frame wanted on the preview
+    private boolean els_quality_capture;
+    private long els_guide_check_time;
+    private boolean els_guide_size_ok;
     private boolean els_hud_warning;
     private long last_els_hud_time;
     private long last_els_temperature_time;
@@ -682,6 +687,10 @@ public class DrawPreview {
         show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, true);
         show_video_max_amp_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowVideoMaxAmpPreferenceKey, false);
         show_els_hud_pref = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_HUD, true);
+        show_els_crop_guide = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT)
+                && sharedPreferences.getBoolean("preference_els_crop_guide", true);
+        els_quality_capture = net.sourceforge.opencamera.cameracontroller.ElsRenderer.CAPTURE_QUALITY.equals(sharedPreferences.getString(
+                net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_CAPTURE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_CAPTURE_DEFAULT));
         show_zoom_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowZoomPreferenceKey, true);
         show_battery_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowBatteryPreferenceKey, true);
 
@@ -1914,9 +1923,92 @@ public class DrawPreview {
             line2.append(els_temperature_string);
         }
 
+        String line3 = null;
+        if( status != null && status.stabilizing ) {
+            String tracking;
+            switch( status.tracking_status ) {
+                case net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_GOOD:
+                    tracking = "tracking good";
+                    break;
+                case net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_WEAK:
+                    tracking = "tracking weak";
+                    break;
+                case net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_LOST:
+                    tracking = "tracking lost";
+                    warning = true;
+                    break;
+                default:
+                    tracking = "starting";
+                    break;
+            }
+            StringBuilder b = new StringBuilder("Stabilizing").append(sep).append(tracking);
+            if( status.tracking_points > 0 )
+                b.append(sep).append(status.tracking_points).append(" pts");
+            if( status.analysis_ms >= 0.0f )
+                b.append(sep).append(String.format(Locale.US, "track %.0f ms", status.analysis_ms));
+            if( status.correction_used < 0.99f )
+                b.append(sep).append("at edge");
+            line3 = b.toString();
+        }
+
         els_hud_line1 = line1.length() > 0 ? line1.toString() : null;
         els_hud_line2 = line2.length() > 0 ? line2.toString() : null;
+        els_hud_line3 = line3;
         els_hud_warning = warning;
+    }
+
+    /** ELS: with stabilization on, marks the part of the preview that will be recorded (the
+     *  rest is the margin for corrections). Drawn as corner marks so it doesn't get in the way.
+     */
+    private void drawElsCropGuide(Canvas canvas) {
+        Preview preview = main_activity.getPreview();
+        CameraController camera_controller = preview.getCameraController();
+        if( !show_els_crop_guide || !preview.isVideo() || camera_controller == null )
+            return;
+        // only where ELS stabilization will run (see CameraController2.setupElsRenderer())
+        if( !preview.usingCamera2API() || preview.isVideoHighSpeed() || applicationInterface.getVideoStabilizationPref() )
+            return;
+        double zoom;
+        if( preview.isVideoRecording() ) {
+            // use what is actually happening
+            CameraController.ElsStatus status = camera_controller.getElsStatus();
+            if( status == null || !status.stabilizing )
+                return;
+            zoom = status.capture_width >= net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM * status.output_width * 0.99 ?
+                    net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM : net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
+        }
+        else {
+            // getVideoProfile() does real work, so only check the resolution once a second
+            long now = System.currentTimeMillis();
+            if( now < els_guide_check_time || now > els_guide_check_time + 1000 ) {
+                els_guide_check_time = now;
+                net.sourceforge.opencamera.preview.VideoProfile profile = preview.getVideoProfile();
+                els_guide_size_ok = profile != null && net.sourceforge.opencamera.cameracontroller.ElsRenderer.canStabilizeSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            }
+            if( !els_guide_size_ok )
+                return;
+            zoom = els_quality_capture ? net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM : net.sourceforge.opencamera.cameracontroller.ElsRenderer.STABILIZE_CROP_ZOOM_SAME_SIZE;
+        }
+        float w = canvas.getWidth(), h = canvas.getHeight();
+        float left = (float)(0.5 * w * (1.0 - 1.0 / zoom));
+        float top = (float)(0.5 * h * (1.0 - 1.0 / zoom));
+        float right = w - left, bottom = h - top;
+        float len = Math.min(right - left, bottom - top) * 0.08f;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(stroke_width * 1.5f);
+        p.setColor(Color.WHITE);
+        p.setAlpha(160);
+        canvas.drawLine(left, top, left + len, top, p);
+        canvas.drawLine(left, top, left, top + len, p);
+        canvas.drawLine(right, top, right - len, top, p);
+        canvas.drawLine(right, top, right, top + len, p);
+        canvas.drawLine(left, bottom, left + len, bottom, p);
+        canvas.drawLine(left, bottom, left, bottom - len, p);
+        canvas.drawLine(right, bottom, right - len, bottom, p);
+        canvas.drawLine(right, bottom, right, bottom - len, p);
+        p.setStyle(Paint.Style.FILL); // reset
+        p.setStrokeWidth(stroke_width); // reset
+        p.setAlpha(255); // reset
     }
 
     /** This includes drawing of the UI that requires the canvas to be rotated according to the preview's
@@ -2160,6 +2252,10 @@ public class DrawPreview {
                     updateElsHud(time_ms);
                     int hud_color = els_hud_warning ? Color.YELLOW : Color.WHITE;
                     p.setTextSize(11 * scale_font + 0.5f); // convert dps to pixels
+                    if( els_hud_line3 != null ) {
+                        applicationInterface.drawTextWithBackground(canvas, p, els_hud_line3, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
+                        pixels_offset_y += text_y;
+                    }
                     if( els_hud_line2 != null ) {
                         applicationInterface.drawTextWithBackground(canvas, p, els_hud_line2, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
                         pixels_offset_y += text_y;
@@ -3115,6 +3211,8 @@ public class DrawPreview {
         drawGrids(canvas);
 
         drawCropGuides(canvas);
+
+        drawElsCropGuide(canvas);
 
         // n.b., don't display ghost image if front_screen_flash==true (i.e., frontscreen flash is in operation), otherwise
         // the effectiveness of the "flash" is reduced

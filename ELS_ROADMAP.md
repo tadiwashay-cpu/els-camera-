@@ -10,8 +10,8 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 1 | Setup: source in repo, Build APK workflow | Done |
 | 2 | Capability report (Settings > ELS capability report) | Done, run on Redmi 12C |
 | 3 | Image quality: sharpening off, noise reduction, colour presets | Done except live preview of the look |
-| 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done, needs testing on the 12C |
-| 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | |
+| 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done: 29.4 fps at 2K, 30 fps Performance on the 12C |
+| 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | Done, needs testing on the 12C |
 | 6 | Rolling-shutter mesh warp and horizon lock | |
 | 7 | Walk, Pan and Super Steady modes | |
 | 8 | Polish: thermal tuning, post-record pass, Auto mode | |
@@ -26,6 +26,34 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 - Recording HUD (Settings > Video > ELS recording HUD): capture -> output size, fps, dropped
   frames, frame time in the GPU stage, file size, battery temperature. Yellow means fps is below
   90% of the target or frames take longer than the frame interval.
+
+## Phase 5 notes (stabilization core)
+
+Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
+
+1. The camera frame is copied into a ring of stored frames on the GPU.
+2. A 640x360 grey copy is read back and analysed on its own thread (ElsMotionEstimator):
+   up to 144 points spread over a 16x9 grid, tracked with pyramidal Lucas-Kanade starting
+   from the predicted motion; a 3D rotation (yaw, pitch, roll) fitted with RANSAC so moving
+   people and cars are ignored, then refined on the agreeing points. If tracking is lost the
+   last motion carries on, fading out.
+3. ElsPathSmoother averages the camera path over the frames on both sides (Gaussian, lookahead
+   of 4 frames at 2K30, 5 in Performance): no lag on steady pans, tremor removed. If the
+   correction would show the frame's edge it is eased down a few frames ahead.
+4. The stored frame is drawn through a 16x16 mesh warp (ElsWarp) with the colour look in the
+   same pass. Crop: 1.2x with 2K capture (2133x1200 of 2560x1440, still more pixels than
+   1080p), 1.1x when the camera writes only the recording size.
+
+- The recording runs about 0.2 s behind the camera; frames keep their timestamps, and the
+  held-back frames are flushed when recording stops.
+- Settings > Video > ELS stabilization (on by default), and a one-tap button on the camera
+  screen. Corner marks on the preview show the recorded area. The HUD's third line shows
+  tracking status, points, analysis time, and "at edge" when the margin limits the correction.
+- Not stabilized: the live preview (comes with the preview work), 4K (frames too large to
+  hold), high-speed video, and when the camera's own video stabilization is on.
+- Unit tests (app/src/test/.../ElsStabilizationTest) check it on synthetic shaky footage
+  with known motion; CI runs them after building the APK.
+- Phase 6 gives each mesh row its own rotation (rolling shutter) and adds horizon lock.
 
 ## Redmi 12C findings (capability report, Dec 2026)
 

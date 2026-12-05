@@ -17,6 +17,14 @@
         android:defaultValue="false"
         />
 
+    <!-- ELS: vision-based stabilization of the recorded video -->
+    <SwitchPreference
+        android:key="preference_els_stabilize"
+        android:title="@string/preference_els_stabilize"
+        android:summary="@string/preference_els_stabilize_summary"
+        android:defaultValue="true"
+        />
+
     <!-- ELS: GPU de-sharpen and colour stage for the recorded video -->
     <ListPreference
         android:key="preference_els_mode"
@@ -40,6 +48,13 @@
         android:key="preference_els_hud"
         android:title="@string/preference_els_hud"
         android:summary="@string/preference_els_hud_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
+        android:key="preference_els_crop_guide"
+        android:title="@string/preference_els_crop_guide"
+        android:summary="@string/preference_els_crop_guide_summary"
         android:defaultValue="true"
         />
 

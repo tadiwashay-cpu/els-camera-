@@ -268,6 +268,22 @@
         android:visibility="gone"
         />
 
+    <!-- ELS: one tap turns ELS stabilization on or off -->
+    <ImageButton
+        android:id="@+id/els_stabilize"
+        android:layout_width="@dimen/onscreen_button_size"
+        android:layout_height="@dimen/onscreen_button_size"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:contentDescription="@string/els_stabilize_button"
+        app:srcCompat="@drawable/els_stabilize_on"
+        android:background="@color/icons_background"
+        android:backgroundTint="@color/icons_background_tint"
+        android:backgroundTintMode="src_in"
+        android:onClick="clickedElsStabilize"
+        android:visibility="gone"
+        />
+
     <!-- ELS: quick access to the ELS video look -->
     <ImageButton
         android:id="@+id/els_look"

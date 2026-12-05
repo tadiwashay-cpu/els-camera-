@@ -21,8 +21,11 @@ import net.sourceforge.opencamera.MyDebug;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * ELS GPU stage. Sits between the camera and the video recorder:
@@ -33,6 +36,18 @@ import java.util.concurrent.TimeUnit;
  * (2) applies gentle colour correction (warmth, tint, saturation, vibrance, contrast, tone curve).
  *
  * Stage 1 only does this for the RECORDED video; the live preview is not processed.
+ *
+ * Stabilization (startStabilization()), when on:
+ *
+ *   camera frame --> copy into a ring of stored frames (GPU)
+ *                --> small grey copy (e.g. 640x360) --> analysis thread: ElsMotionEstimator
+ *                                                       finds the camera's rotation
+ *   ElsPathSmoother turns the rotations into a steady path, using the next few frames
+ *   (lookahead), then the stored frame is drawn through a mesh warp (ElsWarp) with the colour
+ *   look applied in the same pass, into the recorder.
+ *
+ * So the recording runs a few frames (about 0.15 s) behind the camera, with each frame keeping
+ * its own timestamp; the last few frames of a clip are not recorded.
  *
  * The camera can write a larger frame than the recorder takes (setInputSize()), e.g. 2560x1440
  * into a 1920x1080 recording: the extra pixels are the margin the stabilization warp will use,
@@ -69,6 +84,22 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final String CAPTURE_PERFORMANCE = "performance";
     public static final String PREF_CAPTURE_DEFAULT = CAPTURE_QUALITY;
     public static final String PREF_HUD = "preference_els_hud";
+    public static final String PREF_STABILIZE = "preference_els_stabilize";
+    public static final boolean PREF_STABILIZE_DEFAULT = true;
+    /** How much smaller the stabilized recording's view is than the camera frame: the margin
+     *  the corrections use. 1.2 keeps 83% of the width; with 2560x1440 capture the 2133 pixel
+     *  wide crop still has more pixels than the 1920 wide recording.
+     */
+    public static final double STABILIZE_CROP_ZOOM = 1.2;
+    /** The crop when the camera writes only the recording size (Performance capture): smaller,
+     *  as the crop is scaled up to the recording size, which softens it.
+     */
+    public static final double STABILIZE_CROP_ZOOM_SAME_SIZE = 1.1;
+
+    /** Whether frames of this size fit in the memory for stabilization (they don't for 4K). */
+    public static boolean canStabilizeSize(int width, int height) {
+        return 3L * 4L * width * height <= FRAME_MEMORY_BUDGET;
+    }
 
     // not defined in EGL14: EGL_RECORDABLE_ANDROID tells EGL the surface feeds a video encoder
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
@@ -155,6 +186,70 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
 
+    /** The colour look for stored frames (a normal 2D texture), used with the stabilization warp. */
+    private static final String FRAGMENT_SHADER_2D = FRAGMENT_SHADER
+            .replace("#extension GL_OES_EGL_image_external : require\n", "")
+            .replace("samplerExternalOES", "sampler2D");
+
+    /** Copies a camera frame into a stored frame, unchanged. Needs high precision: medium
+     *  precision texture coordinates are off by over half a pixel across a 2560 pixel frame.
+     */
+    private static final String COPY_FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
+            "precision mediump float;\n" +
+            "#endif\n" +
+            "varying vec2 vTex;\n" +
+            "uniform samplerExternalOES sTex;\n" +
+            "void main() {\n" +
+            "    gl_FragColor = vec4(texture2D(sTex, vTex).rgb, 1.0);\n" +
+            "}\n";
+
+    /** Makes the small grey copy for motion analysis. Each output pixel holds four neighbouring
+     *  grey values (in r, g, b, a), so reading it back is a quarter of the size. Each grey value
+     *  averages four bilinear taps, i.e. about a 4x4 block of camera pixels, so the small copy
+     *  doesn't alias.
+     */
+    private static final String ANALYSIS_FRAGMENT_SHADER =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n" +
+            "precision highp float;\n" +
+            "#else\n" +
+            "precision mediump float;\n" +
+            "#endif\n" +
+            "varying vec2 vTex;\n" +
+            "uniform samplerExternalOES sTex;\n" +
+            "uniform mat4 uFrameMatrix;\n" + // stored-frame coordinates to camera texture coordinates
+            "uniform vec2 uSize;\n" + // analysis size in grey pixels
+            "uniform vec2 uTap;\n" + // a quarter of a grey pixel, in texture units
+            "float grey(vec2 p) {\n" +
+            "    vec3 c = texture2D(sTex, (uFrameMatrix * vec4(p + vec2(-uTap.x, -uTap.y), 0.0, 1.0)).xy).rgb\n" +
+            "           + texture2D(sTex, (uFrameMatrix * vec4(p + vec2( uTap.x, -uTap.y), 0.0, 1.0)).xy).rgb\n" +
+            "           + texture2D(sTex, (uFrameMatrix * vec4(p + vec2(-uTap.x,  uTap.y), 0.0, 1.0)).xy).rgb\n" +
+            "           + texture2D(sTex, (uFrameMatrix * vec4(p + vec2( uTap.x,  uTap.y), 0.0, 1.0)).xy).rgb;\n" +
+            "    return dot(c, vec3(0.299, 0.587, 0.114)) * 0.25;\n" +
+            "}\n" +
+            "void main() {\n" +
+            "    float x = floor(gl_FragCoord.x) * 4.0;\n" +
+            "    float y = gl_FragCoord.y / uSize.y;\n" +
+            "    gl_FragColor = vec4(grey(vec2((x + 0.5) / uSize.x, y)), grey(vec2((x + 1.5) / uSize.x, y)),\n" +
+            "                        grey(vec2((x + 2.5) / uSize.x, y)), grey(vec2((x + 3.5) / uSize.x, y)));\n" +
+            "}\n";
+
+    private static final float[] IDENTITY_MATRIX = {
+            1f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 0f, 0f, 1f};
+
+    // stabilization settings
+    private static final int ANALYSIS_WIDTH = 640; // must be a multiple of 4
+    private static final long FRAME_MEMORY_BUDGET = 90L * 1024L * 1024L; // GPU memory for stored frames
+    private static final double LOOKAHEAD_SECONDS = 0.15;
+    private static final int MAX_PENDING_ANALYSES = 2;
+
     private static final float[] POSITIONS = {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f};
     private static final float[] TEXCOORDS = {0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f};
     /** What SurfaceTexture.getTransformMatrix() returns for a buffer with no transform: only the
@@ -198,6 +293,59 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private long timestampOffset = 0;
     private long frameCount = 0;
     private long lastLogTime = 0;
+
+    // ---- stabilization (GL-thread state unless noted) ----
+    private boolean stabilize = false;
+    private ElsWarp warp;
+    private ElsPathSmoother smoother;
+    private int copyProgram = 0, analysisProgram = 0, warpProgram = 0;
+    private int copyPositionLoc, copyTexCoordLoc, copyTexMatrixLoc, copyTexLoc;
+    private int anPositionLoc, anTexCoordLoc, anTexMatrixLoc, anTexLoc, anFrameMatrixLoc, anSizeLoc, anTapLoc;
+    private int wpPositionLoc, wpTexCoordLoc, wpTexMatrixLoc, wpTexLoc, wpTexelLoc, wpDeringLoc, wpSoftenLoc, wpSatLoc, wpVibLoc,
+            wpContrastLoc, wpWarmLoc, wpTintLoc, wpToneLoc;
+    private int[] ringTextures, ringFramebuffers;
+    private int[] ringFrame; // frame index stored in each slot, or -1 if free
+    private long[] ringTimestamp;
+    private int analysisWidth, analysisHeight;
+    private int analysisTexture = 0, analysisFramebuffer = 0;
+    private ByteBuffer analysisPixels;
+    private FloatBuffer meshPositionBuffer, meshTexCoordBuffer;
+    private ShortBuffer meshIndexBuffer;
+    private float[] meshTexCoords;
+    private int meshIndexCount;
+    private int nextFrameIndex = 0; // index the next camera frame gets
+    private int nextOutputIndex = 0; // index of the next frame to record
+    private long glBusyNs = 0; // GL work since the last recorded frame
+    // analysis thread
+    private HandlerThread analysisThread;
+    private Handler analysisHandler;
+    private ElsMotionEstimator estimator; // only used on the analysis thread
+    private int lastAnalysedIndex = -1; // only used on the analysis thread
+    private final AtomicInteger pendingAnalyses = new AtomicInteger(0);
+    /** Analysis results on their way to the GL thread. The GL thread normally gets them through a
+     *  posted message, but can also wait on this queue when it needs a result before it can go on.
+     */
+    private final java.util.concurrent.LinkedBlockingQueue<Motion> motions = new java.util.concurrent.LinkedBlockingQueue<>();
+    private boolean outputStopped = false; // after flush(): the recorder is stopping, draw nothing more
+
+    private static class Motion {
+        final int from, to;
+        final ElsMotionEstimator.Result result;
+
+        Motion(int from, int to, ElsMotionEstimator.Result result) {
+            this.from = from;
+            this.to = to;
+            this.result = result;
+        }
+    }
+    private final ArrayBlockingQueue<byte[]> lumaPool = new ArrayBlockingQueue<>(MAX_PENDING_ANALYSES + 1);
+    // status for the HUD (written on the GL or analysis thread, read on the UI thread)
+    private volatile boolean stabilizing = false;
+    private volatile int trackingStatus = ElsMotionEstimator.STATUS_NONE;
+    private volatile int trackingPoints = 0;
+    private volatile float analysisMs = -1.0f;
+    private volatile float correctionFraction = 1.0f;
+    private volatile int lookaheadFrames = 0;
 
     /** Converts the value stored in the preference to a mode. */
     public static int modeFromPref(String value) {
@@ -362,6 +510,119 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             throw new RuntimeException("failed to set input size " + newWidth + " x " + newHeight);
     }
 
+    /**
+     * Turns on stabilization. Call after setInputSize() (if used) and before the camera session
+     * using getInputSurface() starts. If it fails, frames are processed without stabilization.
+     * @param focalNorm  The lens focal length divided by the image width.
+     * @param cropZoom   How much smaller the recorded view is than the camera frame (the margin
+     *                   for corrections), e.g. 1.2.
+     * @param frameRate  Expected frames per second, to size the lookahead.
+     * @return Whether stabilization is on.
+     */
+    public boolean startStabilization(final double focalNorm, final double cropZoom, final int frameRate) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] started = new boolean[1];
+        // if we give up waiting, it must not start later: the caller has been told it's off
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        boolean posted = handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if( cancelled.get() ) {
+                    latch.countDown();
+                    return;
+                }
+                try {
+                    initStabilizationGl(focalNorm, cropZoom, frameRate);
+                    started[0] = true;
+                }
+                catch(Throwable t) {
+                    Log.e(TAG, "failed to start stabilization: " + t);
+                    try {
+                        teardownStabilizationGl();
+                    }
+                    catch(Throwable t2) {
+                        Log.e(TAG, "failed to clean up stabilization: " + t2);
+                    }
+                }
+                latch.countDown();
+            }
+        });
+        boolean finished = false;
+        if( posted ) {
+            try {
+                finished = latch.await(3, TimeUnit.SECONDS);
+            }
+            catch(InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if( !finished )
+            cancelled.set(true);
+        return finished && started[0];
+    }
+
+    /**
+     * Records the frames still held back for the lookahead (with the lookahead that is known),
+     * and stops recording any more. Call just before the recorder is stopped, or the last
+     * fraction of a second of video is lost. Blocks for up to half a second.
+     */
+    public void flush() {
+        if( released )
+            return;
+        final CountDownLatch latch = new CountDownLatch(1);
+        boolean posted = handler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    flushGl();
+                }
+                catch(RuntimeException e) {
+                    Log.e(TAG, "flush failed: " + e);
+                }
+                latch.countDown();
+            }
+        });
+        if( posted ) {
+            try {
+                latch.await(500, TimeUnit.MILLISECONDS);
+            }
+            catch(InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** Whether frames are being stabilized. */
+    public boolean isStabilizing() {
+        return stabilizing;
+    }
+
+    /** One of ElsMotionEstimator's STATUS_ values, for the last analysed frame. */
+    public int getTrackingStatus() {
+        return trackingStatus;
+    }
+
+    /** Points tracked in the last analysed frame that agreed with the camera's rotation. */
+    public int getTrackingPoints() {
+        return trackingPoints;
+    }
+
+    /** Smoothed time to analyse a frame in ms, or -1 if not known. */
+    public float getAnalysisMs() {
+        return analysisMs;
+    }
+
+    /** How much of the wanted correction the last frame used (less than 1 when the edge of the
+     *  frame limits it).
+     */
+    public float getCorrectionFraction() {
+        return correctionFraction;
+    }
+
+    public int getLookaheadFrames() {
+        return lookaheadFrames;
+    }
+
     /** Stops processing and frees everything. Safe to call more than once. */
     public void release() {
         if( released )
@@ -389,6 +650,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             }
         }
         thread.quitSafely();
+        HandlerThread analysis = analysisThread;
+        if( analysis != null )
+            analysis.quitSafely();
     }
 
     // ---- everything below runs on the GL thread ----
@@ -484,6 +748,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private void drawFrame() {
         if( released || surfaceTexture == null )
             return;
+        if( stabilize ) {
+            stabilizedFrame();
+            return;
+        }
         try {
             long start = System.nanoTime();
             surfaceTexture.updateTexImage();
@@ -524,17 +792,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glDisableVertexAttribArray(aPositionLoc);
             GLES20.glDisableVertexAttribArray(aTexCoordLoc);
 
-            // The recorder expects timestamps on the same clock as the audio (monotonic).
-            // Some phones stamp camera frames on a different clock; if the first frame is far
-            // from "now", remember the gap and correct every frame by it.
-            if( !clockChecked ) {
-                clockChecked = true;
-                long gap = System.nanoTime() - timestamp;
-                if( Math.abs(gap) > 1000000000L ) {
-                    timestampOffset = gap;
-                    Log.d(TAG, "camera clock differs from monotonic clock, offset: " + timestampOffset);
-                }
-            }
+            checkClock(timestamp);
             EGLExt.eglPresentationTimeANDROID(display, eglSurface, timestamp + timestampOffset);
             EGL14.eglSwapBuffers(display, eglSurface);
 
@@ -549,6 +807,471 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to draw frame: " + e);
+        }
+    }
+
+    /** The recorder expects timestamps on the same clock as the audio (monotonic). Some phones
+     *  stamp camera frames on a different clock; if the first frame is far from "now", remember
+     *  the gap and correct every frame by it.
+     */
+    private void checkClock(long timestamp) {
+        if( !clockChecked ) {
+            clockChecked = true;
+            long gap = System.nanoTime() - timestamp;
+            if( Math.abs(gap) > 1000000000L ) {
+                timestampOffset = gap;
+                Log.d(TAG, "camera clock differs from monotonic clock, offset: " + timestampOffset);
+            }
+        }
+    }
+
+    // ---- stabilization, on the GL thread unless noted ----
+
+    private void initStabilizationGl(double focalNorm, double cropZoom, int frameRate) {
+        int inW = inputWidth, inH = inputHeight;
+        if( inW < ANALYSIS_WIDTH )
+            throw new RuntimeException("input too small for stabilization: " + inW + " x " + inH);
+        if( Double.isNaN(focalNorm) || focalNorm < 0.3 || focalNorm > 3.0 ) {
+            Log.e(TAG, "unlikely focal length " + focalNorm + ", using a typical one");
+            focalNorm = 0.65;
+        }
+        if( frameRate <= 0 || frameRate > 240 )
+            frameRate = 30;
+
+        // stored frames: enough for the lookahead plus the frame arriving and the frame being
+        // drawn, within the memory budget
+        long frameBytes = 4L * inW * inH;
+        int wantLookahead = Math.max(2, (int)Math.round(frameRate * LOOKAHEAD_SECONDS));
+        int slots = (int)Math.min(wantLookahead + 2, FRAME_MEMORY_BUDGET / frameBytes);
+        if( slots < 3 || !canStabilizeSize(inW, inH) )
+            throw new RuntimeException("frames too large to store: " + inW + " x " + inH);
+        int lookahead = slots - 2;
+
+        warp = new ElsWarp(inW, inH, focalNorm, cropZoom);
+        if( !warp.fits(ElsMath.identity()) )
+            throw new RuntimeException("no margin for stabilization, crop zoom " + cropZoom);
+        // ramps are per frame; scale them so they take the same time at any frame rate
+        double perFrame = 30.0 / frameRate;
+        smoother = new ElsPathSmoother(warp, lookahead, lookahead / 2.0, 0.12 * perFrame, 0.04 * perFrame);
+
+        copyProgram = buildProgram(VERTEX_SHADER, COPY_FRAGMENT_SHADER);
+        copyPositionLoc = GLES20.glGetAttribLocation(copyProgram, "aPosition");
+        copyTexCoordLoc = GLES20.glGetAttribLocation(copyProgram, "aTexCoord");
+        copyTexMatrixLoc = GLES20.glGetUniformLocation(copyProgram, "uTexMatrix");
+        copyTexLoc = GLES20.glGetUniformLocation(copyProgram, "sTex");
+
+        analysisProgram = buildProgram(VERTEX_SHADER, ANALYSIS_FRAGMENT_SHADER);
+        anPositionLoc = GLES20.glGetAttribLocation(analysisProgram, "aPosition");
+        anTexCoordLoc = GLES20.glGetAttribLocation(analysisProgram, "aTexCoord");
+        anTexMatrixLoc = GLES20.glGetUniformLocation(analysisProgram, "uTexMatrix");
+        anTexLoc = GLES20.glGetUniformLocation(analysisProgram, "sTex");
+        anFrameMatrixLoc = GLES20.glGetUniformLocation(analysisProgram, "uFrameMatrix");
+        anSizeLoc = GLES20.glGetUniformLocation(analysisProgram, "uSize");
+        anTapLoc = GLES20.glGetUniformLocation(analysisProgram, "uTap");
+
+        warpProgram = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER_2D);
+        wpPositionLoc = GLES20.glGetAttribLocation(warpProgram, "aPosition");
+        wpTexCoordLoc = GLES20.glGetAttribLocation(warpProgram, "aTexCoord");
+        wpTexMatrixLoc = GLES20.glGetUniformLocation(warpProgram, "uTexMatrix");
+        wpTexLoc = GLES20.glGetUniformLocation(warpProgram, "sTex");
+        wpTexelLoc = GLES20.glGetUniformLocation(warpProgram, "uTexel");
+        wpDeringLoc = GLES20.glGetUniformLocation(warpProgram, "uDering");
+        wpSoftenLoc = GLES20.glGetUniformLocation(warpProgram, "uSoften");
+        wpSatLoc = GLES20.glGetUniformLocation(warpProgram, "uSat");
+        wpVibLoc = GLES20.glGetUniformLocation(warpProgram, "uVib");
+        wpContrastLoc = GLES20.glGetUniformLocation(warpProgram, "uContrast");
+        wpWarmLoc = GLES20.glGetUniformLocation(warpProgram, "uWarm");
+        wpTintLoc = GLES20.glGetUniformLocation(warpProgram, "uTint");
+        wpToneLoc = GLES20.glGetUniformLocation(warpProgram, "uTone");
+
+        // the stored frames
+        ringTextures = new int[slots];
+        ringFramebuffers = new int[slots];
+        ringFrame = new int[slots];
+        ringTimestamp = new long[slots];
+        GLES20.glGenTextures(slots, ringTextures, 0);
+        GLES20.glGenFramebuffers(slots, ringFramebuffers, 0);
+        for(int i = 0; i < slots; i++) {
+            ringFrame[i] = -1;
+            makeRenderTarget(ringTextures[i], ringFramebuffers[i], inW, inH, GLES20.GL_LINEAR);
+        }
+
+        // the small grey copy: four grey pixels per RGBA pixel
+        analysisWidth = ANALYSIS_WIDTH;
+        analysisHeight = Math.max(64, (int)Math.round(ANALYSIS_WIDTH * (double)inH / inW) & ~1);
+        int[] ids = new int[1];
+        GLES20.glGenTextures(1, ids, 0);
+        analysisTexture = ids[0];
+        GLES20.glGenFramebuffers(1, ids, 0);
+        analysisFramebuffer = ids[0];
+        makeRenderTarget(analysisTexture, analysisFramebuffer, analysisWidth / 4, analysisHeight, GLES20.GL_NEAREST);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        analysisPixels = ByteBuffer.allocateDirect(analysisWidth * analysisHeight).order(ByteOrder.nativeOrder());
+        lumaPool.clear();
+        for(int i = 0; i < MAX_PENDING_ANALYSES + 1; i++)
+            lumaPool.offer(new byte[analysisWidth * analysisHeight]);
+
+        meshPositionBuffer = toFloatBuffer(ElsWarp.meshPositions());
+        meshTexCoords = new float[(ElsWarp.GRID + 1) * (ElsWarp.GRID + 1) * 2];
+        meshTexCoordBuffer = toFloatBuffer(meshTexCoords);
+        short[] indices = ElsWarp.meshIndices();
+        meshIndexCount = indices.length;
+        meshIndexBuffer = ByteBuffer.allocateDirect(indices.length * 2).order(ByteOrder.nativeOrder()).asShortBuffer();
+        meshIndexBuffer.put(indices);
+        meshIndexBuffer.position(0);
+
+        int error = GLES20.glGetError();
+        if( error != GLES20.GL_NO_ERROR )
+            throw new RuntimeException("GL error setting up stabilization: " + error);
+
+        estimator = new ElsMotionEstimator(analysisWidth, analysisHeight, focalNorm);
+        lastAnalysedIndex = -1;
+        pendingAnalyses.set(0);
+        motions.clear();
+        outputStopped = false;
+        // normal priority: heavy CPU work that mustn't take time from the UI or the GL thread
+        analysisThread = new HandlerThread("ElsAnalysis", Process.THREAD_PRIORITY_DEFAULT);
+        analysisThread.start();
+        analysisHandler = new Handler(analysisThread.getLooper());
+
+        nextFrameIndex = 0;
+        nextOutputIndex = 0;
+        stabilize = true;
+        stabilizing = true;
+        lookaheadFrames = lookahead;
+        Log.d(TAG, "stabilization on: " + slots + " stored frames, lookahead " + lookahead + ", analysis " + analysisWidth + " x " + analysisHeight
+                + ", focal " + focalNorm + ", crop " + cropZoom);
+    }
+
+    /** Allocates texture (width x height RGBA) and attaches it to framebuffer. */
+    private static void makeRenderTarget(int texture, int framebuffer, int width, int height, int filter) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, filter);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, filter);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, framebuffer);
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, texture, 0);
+        int status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER);
+        if( status != GLES20.GL_FRAMEBUFFER_COMPLETE )
+            throw new RuntimeException("framebuffer incomplete: " + status + " for " + width + " x " + height);
+        int error = GLES20.glGetError();
+        if( error != GLES20.GL_NO_ERROR ) // e.g. out of memory
+            throw new RuntimeException("GL error " + error + " allocating " + width + " x " + height);
+    }
+
+    private int freeSlot() {
+        for(int i = 0; i < ringFrame.length; i++) {
+            if( ringFrame[i] < 0 )
+                return i;
+        }
+        return -1;
+    }
+
+    private int slotOf(int frameIndex) {
+        for(int i = 0; i < ringFrame.length; i++) {
+            if( ringFrame[i] == frameIndex )
+                return i;
+        }
+        return -1;
+    }
+
+    private void drawQuad(int positionLoc, int texCoordLoc) {
+        GLES20.glEnableVertexAttribArray(positionLoc);
+        GLES20.glVertexAttribPointer(positionLoc, 2, GLES20.GL_FLOAT, false, 8, positionBuffer);
+        // the analysis shader doesn't use the texture coordinates, so the compiler may drop them
+        if( texCoordLoc >= 0 ) {
+            GLES20.glEnableVertexAttribArray(texCoordLoc);
+            GLES20.glVertexAttribPointer(texCoordLoc, 2, GLES20.GL_FLOAT, false, 8, texCoordBuffer);
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        GLES20.glDisableVertexAttribArray(positionLoc);
+        if( texCoordLoc >= 0 )
+            GLES20.glDisableVertexAttribArray(texCoordLoc);
+    }
+
+    /** A camera frame arrived: store it, send a small grey copy for analysis, and record any
+     *  frames whose lookahead is now complete.
+     */
+    private void stabilizedFrame() {
+        try {
+            surfaceTexture.updateTexImage();
+            long timestamp = surfaceTexture.getTimestamp();
+            if( timestamp == lastTimestamp )
+                return; // no new frame
+            lastTimestamp = timestamp;
+            if( outputStopped )
+                return; // the recorder is stopping
+            checkClock(timestamp);
+            int slot = freeSlot();
+            if( slot < 0 ) {
+                // the analysis is behind: give a pending result a moment to arrive, so the frame
+                // gets its full lookahead
+                long deadline = System.nanoTime() + 15000000L;
+                while( slot < 0 && pendingAnalyses.get() > 0 && System.nanoTime() < deadline ) {
+                    Motion motion = null;
+                    try {
+                        motion = motions.poll(5, TimeUnit.MILLISECONDS);
+                    }
+                    catch(InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    if( motion != null ) {
+                        applyMotion(motion);
+                        drainMotions();
+                        tryOutput();
+                        slot = freeSlot();
+                    }
+                }
+            }
+            if( slot < 0 ) {
+                // still behind: record the oldest frame now with what we know
+                outputFrame(nextOutputIndex);
+                slot = freeSlot();
+                if( slot < 0 ) {
+                    Log.e(TAG, "no free slot for a frame");
+                    return;
+                }
+            }
+            long start = System.nanoTime();
+            int index = nextFrameIndex++;
+
+            // store the frame, oriented like the recording (top of the image at t = 1)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ringFramebuffers[slot]);
+            GLES20.glViewport(0, 0, inputWidth, inputHeight);
+            GLES20.glUseProgram(copyProgram);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture);
+            GLES20.glUniform1i(copyTexLoc, 0);
+            GLES20.glUniformMatrix4fv(copyTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+            drawQuad(copyPositionLoc, copyTexCoordLoc);
+            ringFrame[slot] = index;
+            ringTimestamp[slot] = timestamp;
+
+            // the small grey copy, unless the analysis thread is still busy
+            if( pendingAnalyses.get() < MAX_PENDING_ANALYSES ) {
+                final byte[] luma = lumaPool.poll();
+                if( luma != null ) {
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebuffer);
+                    GLES20.glViewport(0, 0, analysisWidth / 4, analysisHeight);
+                    GLES20.glUseProgram(analysisProgram);
+                    GLES20.glUniform1i(anTexLoc, 0);
+                    GLES20.glUniformMatrix4fv(anTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
+                    GLES20.glUniformMatrix4fv(anFrameMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+                    GLES20.glUniform2f(anSizeLoc, analysisWidth, analysisHeight);
+                    GLES20.glUniform2f(anTapLoc, 0.25f / analysisWidth, 0.25f / analysisHeight);
+                    drawQuad(anPositionLoc, anTexCoordLoc);
+                    analysisPixels.position(0);
+                    GLES20.glReadPixels(0, 0, analysisWidth / 4, analysisHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, analysisPixels);
+                    // GL rows run bottom to top; the estimator wants the top row first
+                    for(int row = 0; row < analysisHeight; row++) {
+                        analysisPixels.position(row * analysisWidth);
+                        analysisPixels.get(luma, (analysisHeight - 1 - row) * analysisWidth, analysisWidth);
+                    }
+                    pendingAnalyses.incrementAndGet();
+                    final int frameIndex = index;
+                    boolean posted = analysisHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            analyse(frameIndex, luma);
+                        }
+                    });
+                    if( !posted ) {
+                        pendingAnalyses.decrementAndGet();
+                        lumaPool.offer(luma);
+                    }
+                }
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            glBusyNs += System.nanoTime() - start;
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to process frame: " + e);
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        }
+        tryOutput();
+    }
+
+    /** On the analysis thread: estimates the motion for a frame and hands it to the GL thread. */
+    private void analyse(final int frameIndex, byte[] luma) {
+        ElsMotionEstimator.Result result;
+        final int from = lastAnalysedIndex;
+        try {
+            result = estimator.estimate(luma);
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "motion analysis failed: " + e);
+            estimator.reset();
+            result = new ElsMotionEstimator.Result();
+            result.status = ElsMotionEstimator.STATUS_LOST;
+        }
+        finally {
+            lumaPool.offer(luma);
+        }
+        lastAnalysedIndex = frameIndex;
+        float ms = result.timeNs / 1.0e6f;
+        float previous = analysisMs;
+        analysisMs = previous < 0.0f ? ms : 0.9f * previous + 0.1f * ms;
+        // queue the result before it stops counting as pending, so a GL thread waiting for it
+        // always finds it
+        motions.offer(new Motion(from, frameIndex, result));
+        pendingAnalyses.decrementAndGet();
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                onMotionsReady();
+            }
+        });
+    }
+
+    private void onMotionsReady() {
+        if( released || !stabilize )
+            return;
+        drainMotions();
+        tryOutput();
+    }
+
+    private void drainMotions() {
+        Motion motion;
+        while( (motion = motions.poll()) != null )
+            applyMotion(motion);
+    }
+
+    private void applyMotion(Motion motion) {
+        smoother.addMotion(motion.from, motion.to, motion.result.rotation);
+        trackingStatus = motion.result.status;
+        trackingPoints = motion.result.inliers;
+    }
+
+    /** Records every stored frame now, in order, then stops recording more (see flush()). */
+    private void flushGl() {
+        if( !stabilize || outputStopped )
+            return;
+        drainMotions();
+        while( nextOutputIndex < nextFrameIndex ) {
+            outputFrame(nextOutputIndex);
+        }
+        outputStopped = true;
+        Log.d(TAG, "flushed, recorded " + frameCount + " frames");
+    }
+
+    /** Records every stored frame whose lookahead is complete, in order. */
+    private void tryOutput() {
+        while( !released && stabilize && !outputStopped ) {
+            int slot = slotOf(nextOutputIndex);
+            if( slot < 0 ) {
+                if( nextOutputIndex < nextFrameIndex ) {
+                    nextOutputIndex++; // a frame that failed to store
+                    continue;
+                }
+                break;
+            }
+            if( smoother.getLastKnown() < nextOutputIndex + smoother.getLookahead() )
+                break;
+            outputFrame(nextOutputIndex);
+        }
+    }
+
+    /** Draws stored frame `index` into the recorder, stabilized, and frees its slot. */
+    private void outputFrame(int index) {
+        int slot = slotOf(index);
+        if( slot < 0 ) {
+            nextOutputIndex = index + 1;
+            return;
+        }
+        long start = System.nanoTime();
+        long timestamp = ringTimestamp[slot];
+        try {
+            double[] correction = smoother.correction(index);
+            correctionFraction = (float)smoother.getFraction();
+            warp.meshTexCoords(correction, meshTexCoords);
+            meshTexCoordBuffer.position(0);
+            meshTexCoordBuffer.put(meshTexCoords);
+            meshTexCoordBuffer.position(0);
+
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            GLES20.glViewport(0, 0, width, height);
+            GLES20.glUseProgram(warpProgram);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringTextures[slot]);
+            GLES20.glUniform1i(wpTexLoc, 0);
+            GLES20.glUniformMatrix4fv(wpTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
+            GLES20.glUniform2f(wpTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
+            GLES20.glUniform1f(wpDeringLoc, params[P_DERING]);
+            GLES20.glUniform1f(wpSoftenLoc, params[P_SOFTEN]);
+            GLES20.glUniform1f(wpSatLoc, params[P_SAT]);
+            GLES20.glUniform1f(wpVibLoc, params[P_VIB]);
+            GLES20.glUniform1f(wpContrastLoc, params[P_CONTRAST]);
+            GLES20.glUniform1f(wpWarmLoc, params[P_WARM]);
+            GLES20.glUniform1f(wpTintLoc, params[P_TINT]);
+            GLES20.glUniform1f(wpToneLoc, params[P_TONE]);
+            GLES20.glEnableVertexAttribArray(wpPositionLoc);
+            GLES20.glVertexAttribPointer(wpPositionLoc, 2, GLES20.GL_FLOAT, false, 8, meshPositionBuffer);
+            GLES20.glEnableVertexAttribArray(wpTexCoordLoc);
+            GLES20.glVertexAttribPointer(wpTexCoordLoc, 2, GLES20.GL_FLOAT, false, 8, meshTexCoordBuffer);
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, meshIndexCount, GLES20.GL_UNSIGNED_SHORT, meshIndexBuffer);
+            GLES20.glDisableVertexAttribArray(wpPositionLoc);
+            GLES20.glDisableVertexAttribArray(wpTexCoordLoc);
+
+            EGLExt.eglPresentationTimeANDROID(display, eglSurface, timestamp + timestampOffset);
+            EGL14.eglSwapBuffers(display, eglSurface);
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to record frame: " + e);
+        }
+        ringFrame[slot] = -1;
+        nextOutputIndex = index + 1;
+
+        long now = System.nanoTime();
+        meter.onFrame(timestamp, glBusyNs + (now - start));
+        glBusyNs = 0;
+        frameCount++;
+        if( now - lastLogTime > 2000000000L ) {
+            lastLogTime = now;
+            Log.d(TAG, "frames: " + frameCount + ", fps: " + meter.getFps() + ", dropped: " + meter.getDroppedFrames()
+                    + ", ms per frame: " + meter.getProcessMs() + ", analysis ms: " + analysisMs + ", tracking: " + trackingStatus
+                    + " (" + trackingPoints + " points), correction used: " + correctionFraction
+                    + ", " + inputWidth + "x" + inputHeight + " -> " + width + "x" + height);
+        }
+    }
+
+    /** Frees the stabilization's GL objects. The GL context must be current. */
+    private void teardownStabilizationGl() {
+        stabilize = false;
+        stabilizing = false;
+        if( copyProgram != 0 ) {
+            GLES20.glDeleteProgram(copyProgram);
+            copyProgram = 0;
+        }
+        if( analysisProgram != 0 ) {
+            GLES20.glDeleteProgram(analysisProgram);
+            analysisProgram = 0;
+        }
+        if( warpProgram != 0 ) {
+            GLES20.glDeleteProgram(warpProgram);
+            warpProgram = 0;
+        }
+        if( ringFramebuffers != null ) {
+            GLES20.glDeleteFramebuffers(ringFramebuffers.length, ringFramebuffers, 0);
+            ringFramebuffers = null;
+        }
+        if( ringTextures != null ) {
+            GLES20.glDeleteTextures(ringTextures.length, ringTextures, 0);
+            ringTextures = null;
+        }
+        if( analysisFramebuffer != 0 ) {
+            GLES20.glDeleteFramebuffers(1, new int[]{analysisFramebuffer}, 0);
+            analysisFramebuffer = 0;
+        }
+        if( analysisTexture != 0 ) {
+            GLES20.glDeleteTextures(1, new int[]{analysisTexture}, 0);
+            analysisTexture = 0;
+        }
+        if( analysisThread != null ) {
+            analysisThread.quitSafely();
+            // keep the reference, release() quits it again harmlessly
         }
     }
 
@@ -575,6 +1298,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 GLES20.glDeleteTextures(1, new int[]{oesTexture}, 0);
                 oesTexture = 0;
             }
+            teardownStabilizationGl();
         }
         if( display != EGL14.EGL_NO_DISPLAY ) {
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);

@@ -1224,6 +1224,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                         Log.d(TAG, "about to call stopRepeating()");
                     camera_controller.stopRepeating();
                 }
+                // ELS: record the frames held back for stabilization before the recorder stops
+                if( camera_controller != null )
+                    camera_controller.flushElsFrames();
                 if( MyDebug.LOG )
                     Log.d(TAG, "about to call video_recorder.stop()");
                 if( test_runtime_on_video_stop )

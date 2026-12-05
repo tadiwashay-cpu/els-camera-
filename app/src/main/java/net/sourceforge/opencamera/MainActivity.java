@@ -1900,6 +1900,13 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         this.mainUI.getOnScreenIcons().clickedCycleRaw();
     }
 
+    /** ELS: the on-screen ELS stabilization on/off button. */
+    public void clickedElsStabilize(View view) {
+        if( MyDebug.LOG )
+            Log.d(TAG, "clickedElsStabilize");
+        this.mainUI.getOnScreenIcons().clickedElsStabilize();
+    }
+
     /** ELS: the on-screen ELS look button. */
     public void clickedElsLook(View view) {
         if( MyDebug.LOG )

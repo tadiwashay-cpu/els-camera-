@@ -56,7 +56,8 @@ public class OnScreenIcons {
     /** Adds the on-screen icons (whether enabled or not) to the supplied list.
      */
     void addOnScreenIcons(List<View> buttons) {
-        buttons.add(main_activity.findViewById(R.id.els_look)); // ELS: first, so it sits next to the settings and popup buttons
+        buttons.add(main_activity.findViewById(R.id.els_stabilize)); // ELS: first, so they sit next to the settings and popup buttons
+        buttons.add(main_activity.findViewById(R.id.els_look));
         buttons.add(main_activity.findViewById(R.id.exposure_lock));
         buttons.add(main_activity.findViewById(R.id.white_balance_lock));
         buttons.add(main_activity.findViewById(R.id.cycle_raw));
@@ -75,6 +76,7 @@ public class OnScreenIcons {
     public void updateOnScreenIcons() {
         if( MyDebug.LOG )
             Log.d(TAG, "updateOnScreenIcons");
+        this.updateElsStabilizeIcon();
         this.updateElsLookIcon();
         this.updateExposureLockIcon();
         this.updateWhiteBalanceLockIcon();
@@ -88,6 +90,38 @@ public class OnScreenIcons {
         this.updateFaceDetectionIcon();
         this.updateCycleLockOrientationIcon();
         this.updatePreviewShotsIcon();
+    }
+
+    private boolean isElsStabilizeOn() {
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        return sharedPreferences.getBoolean(ElsRenderer.PREF_STABILIZE, ElsRenderer.PREF_STABILIZE_DEFAULT);
+    }
+
+    /** ELS: the stabilization button shows whether stabilization is on. */
+    private void updateElsStabilizeIcon() {
+        ImageButton view = main_activity.findViewById(R.id.els_stabilize);
+        boolean on = isElsStabilizeOn();
+        view.setImageResource(on ? R.drawable.els_stabilize_on : R.drawable.els_stabilize_off);
+        view.setContentDescription(main_activity.getResources().getString(on ? R.string.els_stabilize_on : R.string.els_stabilize_off));
+    }
+
+    /** ELS: one tap turns stabilization on or off (it takes effect from the next recording). */
+    public void clickedElsStabilize() {
+        if( MyDebug.LOG )
+            Log.d(TAG, "clickedElsStabilize");
+        main_activity.closePopup();
+        boolean on = !isElsStabilizeOn();
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        SharedPreferences.Editor editor = sharedPreferences.edit();
+        editor.putBoolean(ElsRenderer.PREF_STABILIZE, on);
+        editor.apply();
+        updateElsStabilizeIcon();
+        String message = main_activity.getResources().getString(on ? R.string.els_stabilize_on : R.string.els_stabilize_off);
+        if( !main_activity.getApplicationInterface().isVideoPref() )
+            message += "\n" + main_activity.getResources().getString(R.string.els_look_video_only);
+        main_activity.getPreview().showToast(els_look_toast, message, true);
+        // the stabilization frame on the preview depends on this
+        main_activity.getApplicationInterface().getDrawPreview().updateSettings();
     }
 
     /** ELS: the content description says which look is selected. */
@@ -251,6 +285,7 @@ public class OnScreenIcons {
      * @param visibility_video Visibility flag to use for icons that are still allowed when recording video
      */
     void setVisibility(int visibility, int visibility_video) {
+        View elsStabilizeButton = main_activity.findViewById(R.id.els_stabilize);
         View elsLookButton = main_activity.findViewById(R.id.els_look);
         View exposureLockButton = main_activity.findViewById(R.id.exposure_lock);
         View whiteBalanceLockButton = main_activity.findViewById(R.id.white_balance_lock);
@@ -266,8 +301,11 @@ public class OnScreenIcons {
         View cycleLockOrientationButton = main_activity.findViewById(R.id.cycle_lock_orientation);
         View previewShotsButton = main_activity.findViewById(R.id.preview_shots);
 
-        if( showElsLookIcon() )
-            elsLookButton.setVisibility(visibility); // the look is fixed when recording starts, so hide while recording
+        if( showElsLookIcon() ) {
+            // stabilization and the look are fixed when recording starts, so hide while recording
+            elsStabilizeButton.setVisibility(visibility);
+            elsLookButton.setVisibility(visibility);
+        }
         if( showExposureLockIcon() )
             exposureLockButton.setVisibility(visibility_video); // still allow exposure lock when recording video
         if( showWhiteBalanceLockIcon() )
@@ -326,6 +364,9 @@ public class OnScreenIcons {
         }
         if( !showElsLookIcon() ) {
             View button = main_activity.findViewById(R.id.els_look);
+            changed = changed || (button.getVisibility() != View.GONE);
+            button.setVisibility(View.GONE);
+            button = main_activity.findViewById(R.id.els_stabilize);
             changed = changed || (button.getVisibility() != View.GONE);
             button.setVisibility(View.GONE);
         }
@@ -594,6 +635,7 @@ public class OnScreenIcons {
                 editor.apply();
                 String message = main_activity.getResources().getString(is_quality ? R.string.els_capture_now_performance : R.string.els_capture_now_quality);
                 main_activity.getPreview().showToast(els_look_toast, message, true);
+                main_activity.getApplicationInterface().getDrawPreview().updateSettings(); // the stabilization frame depends on this
             }
         });
         alertDialog.setNegativeButton(android.R.string.cancel, null);

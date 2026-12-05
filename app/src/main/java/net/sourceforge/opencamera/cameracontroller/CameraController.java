@@ -448,8 +448,18 @@ public abstract class CameraController {
         public final float fps; // 0 if not known yet
         public final long dropped_frames;
         public final float process_ms; // GPU stage time per frame, or -1 if there is no GPU stage
+        public final boolean stabilizing;
+        public final int tracking_status; // one of the STATUS_ values of ElsMotionEstimator
+        public final int tracking_points; // background points agreeing on the camera's motion
+        public final float analysis_ms; // time to analyse a frame, or -1 if not known
+        public final float correction_used; // 1 unless the frame's edge is limiting the correction
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms) {
+            this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f);
+        }
+
+        public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms,
+                         boolean stabilizing, int tracking_status, int tracking_points, float analysis_ms, float correction_used) {
             this.capture_width = capture_width;
             this.capture_height = capture_height;
             this.output_width = output_width;
@@ -457,7 +467,18 @@ public abstract class CameraController {
             this.fps = fps;
             this.dropped_frames = dropped_frames;
             this.process_ms = process_ms;
+            this.stabilizing = stabilizing;
+            this.tracking_status = tracking_status;
+            this.tracking_points = tracking_points;
+            this.analysis_ms = analysis_ms;
+            this.correction_used = correction_used;
         }
+    }
+
+    /** ELS: records the frames the stabilizer is still holding back for its lookahead. Call just
+     *  before stopping the video recorder, or the end of the clip is lost.
+     */
+    public void flushElsFrames() {
     }
 
     /** ELS: returns the status for the recording HUD, or null if this camera API doesn't support it. */
