@@ -216,6 +216,23 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
 - Simplify the UI: hide options that ELS doesn't need. (The new look is done, see below;
   trimming the settings list is still to do.)
 
+## Phase 9 notes (light and colour engine, in progress)
+
+Step 1 done (Dec 2026), each with its own setting in Settings > Video:
+- Adaptive brightness (ElsToneAdapter, JVM-tested in ElsToneTest): each analysed grey copy gives
+  a histogram; its darkest 1% sets a black point (at most 0.06) and its middle sets a gamma that
+  brings a dark scene part of the way (60%) towards normal brightness, limited to gamma 0.72
+  (0.85 when the frame is nearly black, where a lift mostly shows noise) and at most 1.08 for
+  bright scenes. Eased like the eye: about 0.3 s towards a darker picture, 1.5 s towards a
+  brighter one. Needs the grey copy, so it runs only with ELS stabilization on.
+- Soft highlights: near clipping, colours fade towards white (no flat cyan or yellow skies).
+- Dither before the 8-bit output, always on, so skies and walls don't band.
+- Also: Camera2 video at the default frame rate may now drop to 15 fps in low light, so night
+  video gets up to twice the exposure per frame.
+
+Next: local tone mapping (brightness grid), then skin/sky protection, then temporal noise
+reduction.
+
 ## Phase 9 plan: light and colour engine (last phase)
 
 Goal: the iPhone look's main ingredients at a cost the Helio G85 can afford in real time.

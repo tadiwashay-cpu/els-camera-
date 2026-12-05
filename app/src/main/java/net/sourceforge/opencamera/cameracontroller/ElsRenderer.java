@@ -85,6 +85,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final String CAPTURE_PERFORMANCE = "performance";
     public static final String PREF_CAPTURE_DEFAULT = CAPTURE_QUALITY;
     public static final String PREF_HUD = "preference_els_hud";
+    /** Phase 9: brightness adjusted to the scene, like the eye (needs stabilization on). */
+    public static final String PREF_ADAPTIVE_LIGHT = "preference_els_adaptive_light";
+    public static final boolean PREF_ADAPTIVE_LIGHT_DEFAULT = true;
+    /** Phase 9: highlights fade to white instead of clipping to flat colour. */
+    public static final String PREF_HIGHLIGHTS = "preference_els_highlights";
+    public static final boolean PREF_HIGHLIGHTS_DEFAULT = true;
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -152,6 +158,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uWarm;\n" +
             "uniform float uTint;\n" +
             "uniform float uTone;\n" +
+            "uniform float uBlack;\n" +
+            "uniform float uGamma;\n" +
+            "uniform float uHiRoll;\n" +
             "void main() {\n" +
             "    vec3 c = texture2D(sTex, vTex).rgb;\n" +
             "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
@@ -170,6 +179,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    c.r += uWarm;\n" +
             "    c.b -= uWarm;\n" +
             "    c.g -= uTint;\n" +
+            "    // Phase 9 adaptive brightness: black point and gamma, eased like the eye adapts\n" +
+            "    c = pow(clamp((c - uBlack) / (1.0 - uBlack), 0.0, 1.0), vec3(uGamma));\n" +
             "    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
             "    float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n" +
             "    // vibrance: lift dull colours more than colours that are already strong\n" +
@@ -180,6 +191,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    // which unlike linear contrast never clips the shadows or highlights\n" +
             "    vec3 s = c * c * (3.0 - 2.0 * c);\n" +
             "    c = mix(c, s, uTone);\n" +
+            "    // Phase 9 highlight roll-off: colours fade towards white as they near clipping,\n" +
+            "    // instead of turning into flat cyan or yellow patches\n" +
+            "    float peak = max(c.r, max(c.g, c.b));\n" +
+            "    float roll = smoothstep(0.80, 1.0, peak) * uHiRoll;\n" +
+            "    c = mix(c, vec3(peak), roll * 0.6);\n" +
+            "    // dither before the 8-bit output, so smooth skies and walls don't band\n" +
+            "    vec2 fc = gl_FragCoord.xy;\n" +
+            "    float n = fract(sin(dot(fc, vec2(12.9898, 78.233))) * 43758.5453)\n" +
+            "            + fract(sin(dot(fc, vec2(39.3468, 11.1351))) * 24634.6345) - 1.0;\n" +
+            "    c += n / 255.0;\n" +
             "    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
 
@@ -210,6 +231,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uWarm;\n" +
             "uniform float uTint;\n" +
             "uniform float uTone;\n" +
+            "uniform float uBlack;\n" +
+            "uniform float uGamma;\n" +
+            "uniform float uHiRoll;\n" +
             "void main() {\n" +
             "    float y = texture2D(sTex, vTex).r;\n" +
             "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
@@ -351,10 +375,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
     private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+    // Phase 9: light
+    private final ElsToneAdapter tone = new ElsToneAdapter();
+    private volatile boolean adaptiveLight = false;
+    private volatile boolean highlightRollOff = false;
+    private volatile float toneGamma = 1.0f;
+    private int wpBlackLoc, wpGammaLoc, wpHiRollLoc;
+
     private int program = 0;
     private int oesTexture = 0;
     private int aPositionLoc, aTexCoordLoc;
-    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc;
+    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc, uBlackLoc, uGammaLoc, uHiRollLoc;
     private FloatBuffer positionBuffer;
     private FloatBuffer texCoordBuffer;
     private SurfaceTexture surfaceTexture;
@@ -787,6 +818,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return targetV;
     }
 
+    /** Phase 9 light options. Call before recording starts. */
+    public void setLightOptions(boolean adaptive, boolean highlights) {
+        this.adaptiveLight = adaptive;
+        this.highlightRollOff = highlights;
+    }
+
+    /** The adaptive brightness gamma in use (1 is no change), for the logs. */
+    public float getToneGamma() {
+        return toneGamma;
+    }
+
     /** Android's thermal status (PowerManager.THERMAL_STATUS_*), so the work can be cut back
      *  when the phone is warm. Any thread. */
     public void setThermalStatus(int status) {
@@ -969,6 +1011,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         uWarmLoc = GLES20.glGetUniformLocation(program, "uWarm");
         uTintLoc = GLES20.glGetUniformLocation(program, "uTint");
         uToneLoc = GLES20.glGetUniformLocation(program, "uTone");
+        uBlackLoc = GLES20.glGetUniformLocation(program, "uBlack");
+        uGammaLoc = GLES20.glGetUniformLocation(program, "uGamma");
+        uHiRollLoc = GLES20.glGetUniformLocation(program, "uHiRoll");
 
         positionBuffer = toFloatBuffer(POSITIONS);
         texCoordBuffer = toFloatBuffer(TEXCOORDS);
@@ -1036,6 +1081,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1f(uWarmLoc, params[P_WARM]);
             GLES20.glUniform1f(uTintLoc, params[P_TINT]);
             GLES20.glUniform1f(uToneLoc, params[P_TONE]);
+            // no stabilization, so no grey copy to measure: brightness as the camera gave it
+            GLES20.glUniform1f(uBlackLoc, 0.0f);
+            GLES20.glUniform1f(uGammaLoc, 1.0f);
+            GLES20.glUniform1f(uHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
 
             GLES20.glEnableVertexAttribArray(aPositionLoc);
             GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 8, positionBuffer);
@@ -1181,6 +1230,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         wpWarmLoc = GLES20.glGetUniformLocation(warpProgram, "uWarm");
         wpTintLoc = GLES20.glGetUniformLocation(warpProgram, "uTint");
         wpToneLoc = GLES20.glGetUniformLocation(warpProgram, "uTone");
+        wpBlackLoc = GLES20.glGetUniformLocation(warpProgram, "uBlack");
+        wpGammaLoc = GLES20.glGetUniformLocation(warpProgram, "uGamma");
+        wpHiRollLoc = GLES20.glGetUniformLocation(warpProgram, "uHiRoll");
 
         // the stored frames
         ringTextures = new int[slots];
@@ -1549,6 +1601,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         ElsMotionEstimator.Result result;
         final int from = lastAnalysedIndex;
         try {
+            if( adaptiveLight )
+                tone.measure(luma, analysisWidth, analysisHeight);
             result = estimator.estimate(luma);
         }
         catch(RuntimeException e) {
@@ -1705,6 +1759,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1f(wpWarmLoc, params[P_WARM]);
             GLES20.glUniform1f(wpTintLoc, params[P_TINT]);
             GLES20.glUniform1f(wpToneLoc, params[P_TONE]);
+            float black = 0.0f, gamma = 1.0f;
+            if( adaptiveLight ) {
+                tone.update(timestamp);
+                black = tone.getBlack();
+                gamma = tone.getGamma();
+                toneGamma = gamma;
+            }
+            GLES20.glUniform1f(wpBlackLoc, black);
+            GLES20.glUniform1f(wpGammaLoc, gamma);
+            GLES20.glUniform1f(wpHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
             GLES20.glEnableVertexAttribArray(wpPositionLoc);
             GLES20.glVertexAttribPointer(wpPositionLoc, 2, GLES20.GL_FLOAT, false, 8, meshPositionBuffer);
             GLES20.glEnableVertexAttribArray(wpTexCoordLoc);

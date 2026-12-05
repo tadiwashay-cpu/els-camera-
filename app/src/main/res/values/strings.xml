@@ -1292,4 +1292,8 @@
     <string name="els_ui_photo_features">Photo features</string>
     <string name="els_ui_video_features">Video features</string>
     <string name="els_ui_feature_off">%s off</string>
+    <string name="preference_els_adaptive_light">Adaptive brightness</string>
+    <string name="preference_els_adaptive_light_summary">Brightens dark scenes part of the way and adjusts smoothly as the light changes, like your eyes do. Works with ELS stabilization on</string>
+    <string name="preference_els_highlights">Soft highlights</string>
+    <string name="preference_els_highlights_summary">Bright areas fade gently to white instead of turning into flat patches of colour</string>
 </resources>
