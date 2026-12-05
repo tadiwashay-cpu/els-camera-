@@ -1556,6 +1556,7 @@ public class CameraController2 extends CameraController {
         boolean want_horizon;
         boolean want_adaptive_light;
         boolean want_highlights;
+        boolean want_local_tone;
         ElsStabilizeMode stabilize_mode;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -1570,6 +1571,7 @@ public class CameraController2 extends CameraController {
             want_horizon = prefs.getBoolean(ElsRenderer.PREF_HORIZON, ElsRenderer.PREF_HORIZON_DEFAULT);
             want_adaptive_light = prefs.getBoolean(ElsRenderer.PREF_ADAPTIVE_LIGHT, ElsRenderer.PREF_ADAPTIVE_LIGHT_DEFAULT);
             want_highlights = prefs.getBoolean(ElsRenderer.PREF_HIGHLIGHTS, ElsRenderer.PREF_HIGHLIGHTS_DEFAULT);
+            want_local_tone = prefs.getBoolean(ElsRenderer.PREF_LOCAL_TONE, ElsRenderer.PREF_LOCAL_TONE_DEFAULT);
             stabilize_mode = ElsStabilizeMode.get(ElsStabilizeMode.fromPref(prefs.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT)));
         }
         catch(RuntimeException e) {
@@ -1603,7 +1605,7 @@ public class CameraController2 extends CameraController {
             showElsToast("ELS failed to start, recording normally");
             return recorder_surface;
         }
-        renderer.setLightOptions(want_adaptive_light, want_highlights);
+        renderer.setLightOptions(want_adaptive_light, want_highlights, want_local_tone);
         int target_fps = 30;
         Range<Integer> fps_range = camera_settings.ae_target_fps_range;
         if( fps_range != null && fps_range.getUpper() != null && fps_range.getUpper() > 0 )

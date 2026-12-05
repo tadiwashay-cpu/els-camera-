@@ -91,6 +91,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** Phase 9: highlights fade to white instead of clipping to flat colour. */
     public static final String PREF_HIGHLIGHTS = "preference_els_highlights";
     public static final boolean PREF_HIGHLIGHTS_DEFAULT = true;
+    public static final String PREF_LOCAL_TONE = "preference_els_local_tone";
+    public static final boolean PREF_LOCAL_TONE_DEFAULT = true;
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -204,10 +206,31 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
 
+    /** Phase 9 local brightness (see ElsLocalTone): a gain from the brightness grid, looked up
+     *  by position and by the pixel's own brightness. The grid is 8 levels side by side, each
+     *  16x9; the lookup stays half a texel inside each level so levels don't bleed together.
+     */
+    private static final String LOCAL_TONE_UNIFORMS =
+            "uniform sampler2D sGrid;\n" +
+            "uniform float uLocal;\n";
+    private static final String LOCAL_TONE =
+            "    // Phase 9 local brightness: lift shadowed areas, hold bright ones\n" +
+            "    if (uLocal > 0.0) {\n" +
+            "        float zf = clamp(dot(c, vec3(0.299, 0.587, 0.114)), 0.0, 1.0) * 7.0;\n" +
+            "        float z0 = min(floor(zf), 6.0);\n" +
+            "        float gx = clamp(vTex.x * 16.0, 0.5, 15.5);\n" +
+            "        float gy = clamp(vTex.y * 9.0, 0.5, 8.5) / 9.0;\n" +
+            "        float g0 = texture2D(sGrid, vec2((z0 * 16.0 + gx) / 128.0, gy)).r;\n" +
+            "        float g1 = texture2D(sGrid, vec2((z0 * 16.0 + 16.0 + gx) / 128.0, gy)).r;\n" +
+            "        c *= mix(1.0, mix(g0, g1, zf - z0) * " + ElsLocalTone.GAIN_SCALE + ", uLocal);\n" +
+            "    }\n";
+
     /** The colour look for stored frames (a normal 2D texture), used with the stabilization warp. */
     private static final String FRAGMENT_SHADER_2D = FRAGMENT_SHADER
             .replace("#extension GL_OES_EGL_image_external : require\n", "")
-            .replace("samplerExternalOES", "sampler2D");
+            .replace("samplerExternalOES", "sampler2D")
+            .replace("uniform float uHiRoll;\n", "uniform float uHiRoll;\n" + LOCAL_TONE_UNIFORMS)
+            .replace("    // white balance", LOCAL_TONE + "    // white balance");
 
     /** The colour look for compactly stored frames (OpenGL ES 3): luma in sTex at full size,
      *  CbCr in sChroma at half size (full range BT.601). Halo removal and softening work on the
@@ -234,6 +257,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uBlack;\n" +
             "uniform float uGamma;\n" +
             "uniform float uHiRoll;\n" +
+            LOCAL_TONE_UNIFORMS +
             "void main() {\n" +
             "    float y = texture2D(sTex, vTex).r;\n" +
             "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
@@ -248,6 +272,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    }\n" +
             "    vec2 cc = texture2D(sChroma, vTex).rg - 0.5;\n" +
             "    vec3 c = vec3(y + 1.402 * cc.y, y - 0.344136 * cc.x - 0.714136 * cc.y, y + 1.772 * cc.x);\n" +
+            LOCAL_TONE +
             FRAGMENT_SHADER.substring(FRAGMENT_SHADER.indexOf("    // white balance"));
 
     /** Stores a camera frame's luma (OpenGL ES 3 compact storage, an R8 target). */
@@ -386,6 +411,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile boolean highlightRollOff = false;
     private volatile float toneGamma = 1.0f;
     private int wpBlackLoc, wpGammaLoc, wpHiRollLoc;
+    private final ElsLocalTone localTone = new ElsLocalTone();
+    private volatile boolean localToneOn = false;
+    private int gridTexture = 0;
+    private byte[] uploadedGrid = null; // GL thread
+    private int wpGridLoc, wpLocalLoc;
 
     private int program = 0;
     private int oesTexture = 0;
@@ -844,9 +874,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     }
 
     /** Phase 9 light options. Call before recording starts. */
-    public void setLightOptions(boolean adaptive, boolean highlights) {
+    public void setLightOptions(boolean adaptive, boolean highlights, boolean local) {
         this.adaptiveLight = adaptive;
         this.highlightRollOff = highlights;
+        this.localToneOn = local;
     }
 
     /** The adaptive brightness gamma in use (1 is no change), for the logs. */
@@ -1261,6 +1292,26 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         wpBlackLoc = GLES20.glGetUniformLocation(warpProgram, "uBlack");
         wpGammaLoc = GLES20.glGetUniformLocation(warpProgram, "uGamma");
         wpHiRollLoc = GLES20.glGetUniformLocation(warpProgram, "uHiRoll");
+        wpGridLoc = GLES20.glGetUniformLocation(warpProgram, "sGrid");
+        wpLocalLoc = GLES20.glGetUniformLocation(warpProgram, "uLocal");
+        {
+            // the local brightness grid, filled once the first frame is analysed
+            int[] grid_id = new int[1];
+            GLES20.glGenTextures(1, grid_id, 0);
+            gridTexture = grid_id[0];
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, gridTexture);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            byte[] neutral = new byte[ElsLocalTone.GRID_WIDTH * ElsLocalTone.GRID_HEIGHT];
+            java.util.Arrays.fill(neutral, (byte)Math.round(255.0f / ElsLocalTone.GAIN_SCALE));
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, ElsLocalTone.GRID_WIDTH, ElsLocalTone.GRID_HEIGHT, 0,
+                    GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, java.nio.ByteBuffer.wrap(neutral));
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            uploadedGrid = null;
+        }
 
         // the stored frames
         ringTextures = new int[slots];
@@ -1633,6 +1684,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         try {
             if( adaptiveLight )
                 tone.measure(luma, analysisWidth, analysisHeight);
+            if( localToneOn )
+                localTone.measure(luma, analysisWidth, analysisHeight);
             result = estimator.estimate(luma);
         }
         catch(RuntimeException e) {
@@ -1799,6 +1852,22 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1f(wpBlackLoc, black);
             GLES20.glUniform1f(wpGammaLoc, gamma);
             GLES20.glUniform1f(wpHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
+            byte[] grid = localToneOn ? localTone.getGrid() : null;
+            // skipped too when the phone can't keep up (two extra texture reads a pixel)
+            boolean use_grid = grid != null && gridTexture != 0 && !lightenFilter();
+            if( use_grid ) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, gridTexture);
+                if( grid != uploadedGrid ) {
+                    GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1);
+                    GLES20.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, ElsLocalTone.GRID_WIDTH, ElsLocalTone.GRID_HEIGHT,
+                            GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, java.nio.ByteBuffer.wrap(grid));
+                    uploadedGrid = grid;
+                }
+                GLES20.glUniform1i(wpGridLoc, 2);
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            }
+            GLES20.glUniform1f(wpLocalLoc, use_grid ? 1.0f : 0.0f);
             GLES20.glEnableVertexAttribArray(wpPositionLoc);
             GLES20.glVertexAttribPointer(wpPositionLoc, 2, GLES20.GL_FLOAT, false, 8, meshPositionBuffer);
             GLES20.glEnableVertexAttribArray(wpTexCoordLoc);
@@ -1884,6 +1953,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( analysisTexture != 0 ) {
             GLES20.glDeleteTextures(1, new int[]{analysisTexture}, 0);
             analysisTexture = 0;
+        }
+        if( gridTexture != 0 ) {
+            GLES20.glDeleteTextures(1, new int[]{gridTexture}, 0);
+            gridTexture = 0;
+            uploadedGrid = null;
         }
         if( readbackBuffers != null ) {
             for(int i = 0; i < READBACK_BUFFERS; i++) {

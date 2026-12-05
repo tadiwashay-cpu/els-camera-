@@ -239,8 +239,15 @@ other frame; if that is still not enough, the capture size is remembered as too 
 recordings use a smaller one. With stabilization, the capture is now the smallest size with
 room for the crop rather than the largest.
 
-Next: local tone mapping (brightness grid), then skin/sky protection, then temporal noise
-reduction.
+Step 2 done (Dec 2026): local brightness (ElsLocalTone, JVM-tested in ElsLocalToneTest), its own
+setting in Settings > Video. A 16x9-cell x 8-level brightness grid from the grey copy (under
+1 ms); each entry's gain moves its brightness towards the frame's log-average: 35% of the way
+for shadows (gain at most 1.7, faded out below about 3% brightness, where it would show noise),
+10% for highlights (gain at least 0.8). Each pixel looks up its own brightness level, so there
+are no halos at edges. Gains ease over about 0.3 s. The stabilized shaders read it from a 128x9
+texture (two reads a pixel); it is skipped when the frame rate guard lightens the work.
+
+Next: skin/sky protection, then temporal noise reduction.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

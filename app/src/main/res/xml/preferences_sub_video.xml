@@ -85,6 +85,13 @@
         />
 
     <CheckBoxPreference
+        android:key="preference_els_local_tone"
+        android:title="@string/preference_els_local_tone"
+        android:summary="@string/preference_els_local_tone_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
         android:key="preference_els_hud"
         android:title="@string/preference_els_hud"
         android:summary="@string/preference_els_hud_summary"
