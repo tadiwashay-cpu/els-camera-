@@ -10,11 +10,22 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 1 | Setup: source in repo, Build APK workflow | Done |
 | 2 | Capability report (Settings > ELS capability report) | Done, run on Redmi 12C |
 | 3 | Image quality: sharpening off, noise reduction, colour presets | Done except live preview of the look |
-| 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Next |
+| 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done, needs testing on the 12C |
 | 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | |
 | 6 | Rolling-shutter mesh warp and horizon lock | |
 | 7 | Walk, Pan and Super Steady modes | |
 | 8 | Polish: thermal tuning, post-record pass, Auto mode | |
+
+## Phase 4 notes
+
+- Quality capture (default): the camera writes the largest same-aspect size above the recording
+  size, up to 2560 wide and 1.5x the output, that it can deliver at the recording frame rate
+  (2560x1440 for 1080p on the 12C). The GPU stage scales it down. Only on FULL or LEVEL_3
+  cameras; if a session still fails to configure, ELS switches to Performance and says so.
+- Performance: the camera writes the recording size; the GPU stage runs only for a look.
+- Recording HUD (Settings > Video > ELS recording HUD): capture -> output size, fps, dropped
+  frames, frame time in the GPU stage, file size, battery temperature. Yellow means fps is below
+  90% of the target or frames take longer than the frame interval.
 
 ## Redmi 12C findings (capability report, Dec 2026)
 

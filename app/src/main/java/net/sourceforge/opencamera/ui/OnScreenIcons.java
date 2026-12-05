@@ -584,6 +584,18 @@ public class OnScreenIcons {
                 main_activity.getPreview().showToast(els_look_toast, message, true);
             }
         });
+        // one tap to switch between Quality and Performance capture
+        final boolean is_quality = ElsRenderer.CAPTURE_QUALITY.equals(sharedPreferences.getString(ElsRenderer.PREF_CAPTURE, ElsRenderer.PREF_CAPTURE_DEFAULT));
+        alertDialog.setNeutralButton(is_quality ? R.string.els_capture_use_performance : R.string.els_capture_use_quality, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                SharedPreferences.Editor editor = sharedPreferences.edit();
+                editor.putString(ElsRenderer.PREF_CAPTURE, is_quality ? ElsRenderer.CAPTURE_PERFORMANCE : ElsRenderer.CAPTURE_QUALITY);
+                editor.apply();
+                String message = main_activity.getResources().getString(is_quality ? R.string.els_capture_now_performance : R.string.els_capture_now_quality);
+                main_activity.getPreview().showToast(els_look_toast, message, true);
+            }
+        });
         alertDialog.setNegativeButton(android.R.string.cancel, null);
 
         final AlertDialog alert = alertDialog.create();

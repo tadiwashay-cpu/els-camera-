@@ -9131,6 +9131,28 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         return isVideoRecording() && video_recorder_is_paused;
     }
 
+    /** ELS: the size in bytes of the video file being recorded, or -1 if not recording or not known.
+     *  Reads the file system, so callers on the UI thread should not call this every frame.
+     */
+    public long getVideoFileSize() {
+        VideoFileInfo info = videoFileInfo;
+        if( !isVideoRecording() || info == null )
+            return -1;
+        try {
+            if( info.video_pfd_saf != null ) {
+                return android.system.Os.fstat(info.video_pfd_saf.getFileDescriptor()).st_size;
+            }
+            else if( info.video_filename != null ) {
+                return new File(info.video_filename).length();
+            }
+        }
+        catch(android.system.ErrnoException | RuntimeException e) {
+            if( MyDebug.LOG )
+                Log.d(TAG, "failed to read video file size: " + e);
+        }
+        return -1;
+    }
+
     /** Returns the time of the current video.
      *  In case of restarting due to max filesize (whether on Android 8+ or not), this includes the
      *  total time of all the previous video files too, unless this_file_only==true;

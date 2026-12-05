@@ -278,7 +278,11 @@ public class CameraController2 extends CameraController {
     private Executor executor;
     private Surface video_recorder_surface;
     // ELS: GPU stage between the camera and the video recorder, or null if not in use
-    private ElsRenderer els_renderer;
+    private volatile ElsRenderer els_renderer;
+    // ELS: frame rate and dropped frames of the camera's own results, for the HUD when there is no GPU stage
+    private final ElsFrameMeter els_camera_meter = new ElsFrameMeter();
+    private static final int ELS_MAX_CAPTURE_WIDTH = 2560;
+    private static final float ELS_MAX_CAPTURE_SCALE = 1.5f;
     // ELS: {requested, reported} edge (sharpening) mode from the latest capture result that had
     // both, or null if none yet; lets us tell whether the camera honours EDGE_MODE_OFF
     private volatile int [] els_last_edge_modes;
@@ -1472,54 +1476,158 @@ public class CameraController2 extends CameraController {
         }
     }
 
-    /** ELS: if the user chose an ELS video look, puts the GPU stage between the camera and the
-     *  video recorder.
+    /** ELS: puts the GPU stage between the camera and the video recorder if the user chose an ELS
+     *  video look, or if Quality capture applies (the camera writes a larger frame, e.g. 2560x1440,
+     *  which the GPU stage scales to the recording size, e.g. 1920x1080).
      * @param recorder_surface The video recorder's input surface.
      * @return The surface the camera should write to: the GPU stage's input if it started,
      *         otherwise recorder_surface unchanged (so recording always works).
      */
     private Surface setupElsRenderer(Surface recorder_surface) {
         releaseElsRenderer(); // should already be null, but be safe
+        els_camera_meter.reset();
         if( recorder_surface == null ) {
             return null;
         }
         int chosen_mode;
         int mode;
         float [] params;
+        boolean want_quality;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
             chosen_mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
             mode = resolveElsMode(chosen_mode);
             params = ElsRenderer.readParams(prefs, mode);
+            want_quality = ElsRenderer.CAPTURE_QUALITY.equals(prefs.getString(ElsRenderer.PREF_CAPTURE, ElsRenderer.PREF_CAPTURE_DEFAULT));
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to read ELS preference: " + e);
             return recorder_surface;
         }
-        if( mode == ElsRenderer.MODE_OFF ) {
+        if( mode == ElsRenderer.MODE_OFF && !want_quality ) {
             return recorder_surface;
         }
         if( want_video_high_speed || sessionType == SessionType.SESSIONTYPE_EXTENSION ) {
             // only tell the user if they picked a look themselves
-            if( chosen_mode != ElsRenderer.MODE_AUTO )
+            if( mode != ElsRenderer.MODE_OFF && chosen_mode != ElsRenderer.MODE_AUTO )
                 showElsToast("ELS look is not available in this video mode");
             return recorder_surface;
         }
+        ElsRenderer renderer;
         try {
-            ElsRenderer renderer = new ElsRenderer(recorder_surface, params);
-            els_renderer = renderer;
-            String size = " (" + renderer.getWidth() + "x" + renderer.getHeight() + ")";
-            if( chosen_mode == ElsRenderer.MODE_AUTO )
-                showElsToast("ELS auto: camera is still sharpening, applying de-sharpen" + size);
-            else
-                showElsToast("ELS look: " + ElsRenderer.modeName(mode) + size);
-            return renderer.getInputSurface();
+            renderer = new ElsRenderer(recorder_surface, params);
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to start ELS renderer: " + e);
-            showElsToast("ELS look failed to start, recording normally");
+            showElsToast("ELS failed to start, recording normally");
             return recorder_surface;
         }
+        int target_fps = 30;
+        Range<Integer> fps_range = camera_settings.ae_target_fps_range;
+        if( fps_range != null && fps_range.getUpper() != null && fps_range.getUpper() > 0 )
+            target_fps = fps_range.getUpper();
+        android.util.Size capture_size = want_quality ? chooseElsCaptureSize(renderer.getWidth(), renderer.getHeight(), target_fps) : null;
+        if( capture_size != null ) {
+            try {
+                renderer.setInputSize(capture_size.getWidth(), capture_size.getHeight());
+            }
+            catch(RuntimeException e) {
+                Log.e(TAG, "failed to set ELS capture size: " + e);
+                capture_size = null;
+            }
+        }
+        if( mode == ElsRenderer.MODE_OFF && capture_size == null ) {
+            // nothing for the GPU stage to do
+            renderer.release();
+            return recorder_surface;
+        }
+        els_renderer = renderer;
+        StringBuilder message = new StringBuilder();
+        if( mode == ElsRenderer.MODE_OFF )
+            message.append("ELS capture");
+        else if( chosen_mode == ElsRenderer.MODE_AUTO )
+            message.append("ELS: camera is still sharpening, applying de-sharpen");
+        else
+            message.append("ELS: ").append(ElsRenderer.modeName(mode));
+        message.append(mode == ElsRenderer.MODE_OFF ? ": " : " (");
+        if( capture_size != null )
+            message.append(capture_size.getWidth()).append("x").append(capture_size.getHeight()).append(" \u2192 ");
+        message.append(renderer.getWidth()).append("x").append(renderer.getHeight());
+        if( mode != ElsRenderer.MODE_OFF )
+            message.append(")");
+        showElsToast(message.toString());
+        return renderer.getInputSurface();
+    }
+
+    /** ELS: for Quality capture, the size the camera should write for a recording of
+     *  output_width x output_height at target_fps: the largest size with the same aspect ratio that
+     *  is bigger than the output, at most ELS_MAX_CAPTURE_WIDTH wide and at most
+     *  ELS_MAX_CAPTURE_SCALE times the output width (more would alias when scaled down), and that
+     *  the camera can deliver at target_fps to the GPU. Returns null if there is none, or the
+     *  camera is below FULL level: LIMITED only guarantees a second stream up to the recording
+     *  size, so a larger one may fail to configure. FULL guarantees one up to the maximum size.
+     *  If a session still fails, onElsSessionFailed() falls back to Performance.
+     */
+    private android.util.Size chooseElsCaptureSize(int output_width, int output_height, int target_fps) {
+        Integer level = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        if( level == null || (level != CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL && level != CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3) )
+            return null;
+        if( target_fps <= 0 )
+            target_fps = 30;
+        StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if( map == null )
+            return null;
+        android.util.Size [] sizes = map.getOutputSizes(SurfaceTexture.class);
+        if( sizes == null )
+            return null;
+        android.util.Size best = null;
+        for(android.util.Size size : sizes) {
+            int w = size.getWidth(), h = size.getHeight();
+            if( w <= output_width || h <= output_height )
+                continue;
+            if( w > ELS_MAX_CAPTURE_WIDTH || w > ELS_MAX_CAPTURE_SCALE * output_width )
+                continue;
+            if( Math.abs(w * (long)output_height - h * (long)output_width) > 0.01 * w * output_height )
+                continue; // different aspect ratio
+            long min_duration = map.getOutputMinFrameDuration(SurfaceTexture.class, size);
+            if( min_duration <= 0 || min_duration > 1000000000L / target_fps + 100000L )
+                continue; // can't do the frame rate (allow a little rounding)
+            if( best == null || w * h > best.getWidth() * best.getHeight() )
+                best = size;
+        }
+        if( MyDebug.LOG )
+            Log.d(TAG, "ELS capture size for " + output_width + "x" + output_height + " at " + target_fps + " fps: " + (best == null ? "none" : best.getWidth() + "x" + best.getHeight()));
+        return best;
+    }
+
+    @Override
+    public ElsStatus getElsStatus() {
+        ElsRenderer renderer = els_renderer;
+        if( renderer != null ) {
+            ElsFrameMeter meter = renderer.getMeter();
+            return new ElsStatus(renderer.getInputWidth(), renderer.getInputHeight(), renderer.getWidth(), renderer.getHeight(),
+                    meter.getFps(), meter.getDroppedFrames(), meter.getProcessMs());
+        }
+        return new ElsStatus(0, 0, 0, 0, els_camera_meter.getFps(), els_camera_meter.getDroppedFrames(), -1.0f);
+    }
+
+    /** ELS: called when a capture session fails to configure. If Quality capture made the camera
+     *  write a larger stream than the recording, that stream may be why, so switch to Performance
+     *  for next time and tell the user.
+     */
+    private void onElsSessionFailed() {
+        ElsRenderer renderer = els_renderer;
+        if( renderer == null || renderer.getInputWidth() <= renderer.getWidth() )
+            return;
+        Log.e(TAG, "capture session failed with ELS Quality capture, switching to Performance");
+        try {
+            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+            prefs.edit().putString(ElsRenderer.PREF_CAPTURE, ElsRenderer.CAPTURE_PERFORMANCE).apply();
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to save ELS capture preference: " + e);
+        }
+        showElsToast("ELS: this camera couldn't record with Quality capture, switched to Performance. Please try again.");
     }
 
     /** ELS: turns MODE_AUTO into MODE_OFF if the preview/recording request asks for EDGE_MODE_OFF
@@ -5613,6 +5721,7 @@ public class CameraController2 extends CameraController {
                 }
 
                 void onConfigureFailed() {
+                    onElsSessionFailed();
                     synchronized( background_camera_lock ) {
                         callback_done = true;
                         background_camera_lock.notifyAll();
@@ -8496,6 +8605,12 @@ public class CameraController2 extends CameraController {
         /** Updates cached information regarding the capture result.
          */
         private void updateCachedCaptureResult(CaptureResult result) {
+            // ELS: measure the camera's frame rate for the HUD
+            {
+                Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+                if( timestamp != null )
+                    els_camera_meter.onFrame(timestamp, -1);
+            }
             // ELS: remember which sharpening mode the camera was asked for and really used, so we can
             // tell if it ignores EDGE_MODE_OFF
             {

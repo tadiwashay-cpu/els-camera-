@@ -440,6 +440,30 @@ public abstract class CameraController {
     public abstract String getAntiBanding();
     public abstract SupportedValues setEdgeMode(String value);
     public abstract String getEdgeMode();
+
+    /** ELS: what the recording HUD shows. */
+    public static class ElsStatus {
+        public final int capture_width, capture_height; // 0 if there is no GPU stage
+        public final int output_width, output_height; // 0 if there is no GPU stage
+        public final float fps; // 0 if not known yet
+        public final long dropped_frames;
+        public final float process_ms; // GPU stage time per frame, or -1 if there is no GPU stage
+
+        public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms) {
+            this.capture_width = capture_width;
+            this.capture_height = capture_height;
+            this.output_width = output_width;
+            this.output_height = output_height;
+            this.fps = fps;
+            this.dropped_frames = dropped_frames;
+            this.process_ms = process_ms;
+        }
+    }
+
+    /** ELS: returns the status for the recording HUD, or null if this camera API doesn't support it. */
+    public ElsStatus getElsStatus() {
+        return null;
+    }
     public abstract SupportedValues setNoiseReductionMode(String value);
     public abstract String getNoiseReductionMode();
     /** Set an ISO value. Only supported if supports_iso_range is false.

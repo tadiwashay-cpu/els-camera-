@@ -92,6 +92,14 @@ public class DrawPreview {
     private boolean show_free_memory_pref;
     private boolean show_iso_pref;
     private boolean show_video_max_amp_pref;
+    // ELS: recording HUD (capture/output size, fps, dropped frames, GPU time, file size, temperature)
+    private boolean show_els_hud_pref;
+    private String els_hud_line1;
+    private String els_hud_line2;
+    private boolean els_hud_warning;
+    private long last_els_hud_time;
+    private long last_els_temperature_time;
+    private String els_temperature_string;
     private boolean show_zoom_pref;
     private boolean show_battery_pref;
     private boolean show_angle_pref;
@@ -673,6 +681,7 @@ public class DrawPreview {
         show_free_memory_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowFreeMemoryPreferenceKey, true);
         show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, true);
         show_video_max_amp_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowVideoMaxAmpPreferenceKey, false);
+        show_els_hud_pref = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_HUD, true);
         show_zoom_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowZoomPreferenceKey, true);
         show_battery_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowBatteryPreferenceKey, true);
 
@@ -1838,6 +1847,78 @@ public class DrawPreview {
         return number_string;
     }
 
+    /** ELS: refreshes the recording HUD text, at most twice a second (it reads the file system).
+     *  Line 1: capture and recording size, fps, dropped frames. Line 2: time per frame in the GPU
+     *  stage (including waiting for the encoder), file size, battery temperature. Warns (yellow) if
+     *  the fps falls below the target or a frame takes longer than the frame interval.
+     */
+    private void updateElsHud(long time_ms) {
+        Preview preview = main_activity.getPreview();
+        if( last_els_hud_time != 0 && time_ms >= last_els_hud_time && time_ms < last_els_hud_time + 500 )
+            return;
+        last_els_hud_time = time_ms;
+        CameraController camera_controller = preview.getCameraController();
+        CameraController.ElsStatus status = camera_controller == null ? null : camera_controller.getElsStatus();
+        net.sourceforge.opencamera.preview.VideoProfile profile = preview.getVideoProfile();
+        String sep = " \u00B7 ";
+
+        StringBuilder line1 = new StringBuilder();
+        if( status != null && status.capture_width > 0 && (status.capture_width != status.output_width || status.capture_height != status.output_height) ) {
+            line1.append(status.capture_width).append("x").append(status.capture_height).append(" \u2192 ")
+                    .append(status.output_width).append("x").append(status.output_height);
+        }
+        else if( profile != null ) {
+            line1.append(profile.videoFrameWidth).append("x").append(profile.videoFrameHeight);
+        }
+        boolean warning = false;
+        if( status != null ) {
+            if( line1.length() > 0 )
+                line1.append(sep);
+            if( status.fps > 0.0f ) {
+                line1.append(String.format(Locale.US, "%.1f fps", status.fps));
+                if( profile != null && profile.videoFrameRate > 0 && status.fps < 0.9f * profile.videoFrameRate )
+                    warning = true;
+            }
+            else {
+                line1.append("-- fps");
+            }
+            if( status.dropped_frames > 0 )
+                line1.append(sep).append(status.dropped_frames).append(" dropped");
+        }
+
+        StringBuilder line2 = new StringBuilder();
+        if( status != null && status.process_ms >= 0.0f ) {
+            line2.append(String.format(Locale.US, "frame %.0f ms", status.process_ms));
+            float frame_rate = profile != null && profile.videoFrameRate > 0 ? profile.videoFrameRate : 30.0f;
+            if( status.process_ms > 1000.0f / frame_rate )
+                warning = true;
+        }
+        long file_size = preview.getVideoFileSize();
+        if( file_size >= 0 ) {
+            if( line2.length() > 0 )
+                line2.append(sep);
+            if( file_size >= 1024L * 1024L * 1024L )
+                line2.append(String.format(Locale.US, "%.2f GB", file_size / (1024.0 * 1024.0 * 1024.0)));
+            else
+                line2.append(String.format(Locale.US, "%.1f MB", file_size / (1024.0 * 1024.0)));
+        }
+        if( last_els_temperature_time == 0 || time_ms > last_els_temperature_time + 10000 ) {
+            last_els_temperature_time = time_ms;
+            Intent battery_status = main_activity.registerReceiver(null, battery_ifilter);
+            int temperature = battery_status == null ? -1 : battery_status.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+            els_temperature_string = temperature > 0 ? String.format(Locale.US, "%.0f\u00B0C", temperature / 10.0f) : null;
+        }
+        if( els_temperature_string != null ) {
+            if( line2.length() > 0 )
+                line2.append(sep);
+            line2.append(els_temperature_string);
+        }
+
+        els_hud_line1 = line1.length() > 0 ? line1.toString() : null;
+        els_hud_line2 = line2.length() > 0 ? line2.toString() : null;
+        els_hud_warning = warning;
+    }
+
     /** This includes drawing of the UI that requires the canvas to be rotated according to the preview's
      *  current UI rotation.
      */
@@ -2073,6 +2154,21 @@ public class DrawPreview {
                 if( !preview.isVideoRecordingPaused() || ((int)(time_ms / 500)) % 2 == 0 ) { // if video is paused, then flash the video time
                     applicationInterface.drawTextWithBackground(canvas, p, time_s, color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
                     pixels_offset_y += text_y;
+                }
+                if( show_els_hud_pref && !preview.isVideoRecordingPaused() ) {
+                    // ELS: HUD above the recording time, written bottom to top
+                    updateElsHud(time_ms);
+                    int hud_color = els_hud_warning ? Color.YELLOW : Color.WHITE;
+                    p.setTextSize(11 * scale_font + 0.5f); // convert dps to pixels
+                    if( els_hud_line2 != null ) {
+                        applicationInterface.drawTextWithBackground(canvas, p, els_hud_line2, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
+                        pixels_offset_y += text_y;
+                    }
+                    if( els_hud_line1 != null ) {
+                        applicationInterface.drawTextWithBackground(canvas, p, els_hud_line1, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
+                        pixels_offset_y += text_y;
+                    }
+                    p.setTextSize(14 * scale_font + 0.5f); // convert dps to pixels
                 }
                 if( show_video_max_amp_pref && !preview.isVideoRecordingPaused() ) {
                     // audio amplitude

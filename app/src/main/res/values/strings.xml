@@ -1134,6 +1134,23 @@
         <item>desharpen</item>
     </string-array>
 
+    <!-- ELS: full-resolution capture and recording HUD (phase 4) -->
+    <string name="preference_els_capture">ELS capture</string>
+    <string-array name="preference_els_capture_entries">
+        <item>Quality: camera captures up to 2K, scaled to the recording size (e.g. 2560x1440 into 1080p)</item>
+        <item>Performance: camera captures the recording size</item>
+    </string-array>
+    <string-array name="preference_els_capture_values">
+        <item>quality</item>
+        <item>performance</item>
+    </string-array>
+    <string name="els_capture_use_quality">Use Quality (2K in)</string>
+    <string name="els_capture_use_performance">Use Performance</string>
+    <string name="els_capture_now_quality">ELS capture: Quality (2K in, scaled to the recording size)</string>
+    <string name="els_capture_now_performance">ELS capture: Performance (camera captures the recording size)</string>
+    <string name="preference_els_hud">ELS recording HUD</string>
+    <string name="preference_els_hud_summary">While recording, show capture and recording size, frames per second, dropped frames, GPU time per frame, file size and temperature</string>
+
     <!-- ELS: on-screen ELS look button -->
     <string name="els_look_button">ELS look</string>
     <string name="els_look_dialog_title">ELS video look</string>

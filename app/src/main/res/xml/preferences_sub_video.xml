@@ -27,6 +27,22 @@
         android:defaultValue="auto"
         />
 
+    <ListPreference
+        android:key="preference_els_capture"
+        android:title="@string/preference_els_capture"
+        android:summary="%s"
+        android:entries="@array/preference_els_capture_entries"
+        android:entryValues="@array/preference_els_capture_values"
+        android:defaultValue="quality"
+        />
+
+    <CheckBoxPreference
+        android:key="preference_els_hud"
+        android:title="@string/preference_els_hud"
+        android:summary="@string/preference_els_hud_summary"
+        android:defaultValue="true"
+        />
+
     <net.sourceforge.opencamera.ui.ArraySeekBarPreference
         android:key="preference_els_warmth"
         android:title="@string/preference_els_warmth"

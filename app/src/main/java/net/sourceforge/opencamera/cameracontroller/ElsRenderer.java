@@ -33,6 +33,10 @@ import java.util.concurrent.TimeUnit;
  * (2) applies gentle colour correction (warmth, tint, saturation, vibrance, contrast, tone curve).
  *
  * Stage 1 only does this for the RECORDED video; the live preview is not processed.
+ *
+ * The camera can write a larger frame than the recorder takes (setInputSize()), e.g. 2560x1440
+ * into a 1920x1080 recording: the extra pixels are the margin the stabilization warp will use,
+ * and until then the frame is scaled down whole.
  * This class is also where the stabilization warp will be added in a later stage.
  *
  * All OpenGL work happens on one private thread. The constructor blocks until the GPU
@@ -58,6 +62,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final String PREF_TINT = "preference_els_tint";
     public static final String PREF_SATURATION = "preference_els_saturation";
     public static final String PREF_TONE = "preference_els_tone";
+    // Quality: camera writes a larger frame (e.g. 2560x1440) that is scaled to the recording size;
+    // Performance: camera writes the recording size
+    public static final String PREF_CAPTURE = "preference_els_capture";
+    public static final String CAPTURE_QUALITY = "quality";
+    public static final String CAPTURE_PERFORMANCE = "performance";
+    public static final String PREF_CAPTURE_DEFAULT = CAPTURE_QUALITY;
+    public static final String PREF_HUD = "preference_els_hud";
 
     // not defined in EGL14: EGL_RECORDABLE_ANDROID tells EGL the surface feeds a video encoder
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
@@ -177,7 +188,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private FloatBuffer texCoordBuffer;
     private SurfaceTexture surfaceTexture;
     private Surface inputSurface;
-    private int width, height;
+    private int width, height; // output (recorder) size
+    private volatile int inputWidth, inputHeight; // size the camera writes; same as the output unless setInputSize() is called
+    private final ElsFrameMeter meter = new ElsFrameMeter();
     private final float[] texMatrix = new float[16];
     private boolean texMatrixLogged = false;
     private long lastTimestamp = Long.MIN_VALUE;
@@ -301,6 +314,54 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return height;
     }
 
+    public int getInputWidth() {
+        return inputWidth;
+    }
+
+    public int getInputHeight() {
+        return inputHeight;
+    }
+
+    /** Frame rate, dropped frames and time per frame of what has been recorded so far. */
+    public ElsFrameMeter getMeter() {
+        return meter;
+    }
+
+    /** Sets the size of the frames the camera should write. Must be called before the camera
+     *  session using getInputSurface() is created, as the camera picks its stream size from it.
+     *  The frame is scaled to the output size, so the aspect ratios should match.
+     * @throws RuntimeException if the GL thread didn't respond.
+     */
+    public void setInputSize(final int newWidth, final int newHeight) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        // if we give up waiting, the change must not happen later, after the camera has been set up
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        boolean posted = handler.post(new Runnable() {
+            @Override
+            public void run() {
+                if( !cancelled.get() && surfaceTexture != null ) {
+                    surfaceTexture.setDefaultBufferSize(newWidth, newHeight);
+                    inputWidth = newWidth;
+                    inputHeight = newHeight;
+                }
+                latch.countDown();
+            }
+        });
+        boolean finished = false;
+        if( posted ) {
+            try {
+                finished = latch.await(3, TimeUnit.SECONDS);
+            }
+            catch(InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if( !finished )
+            cancelled.set(true);
+        if( !finished || inputWidth != newWidth || inputHeight != newHeight )
+            throw new RuntimeException("failed to set input size " + newWidth + " x " + newHeight);
+    }
+
     /** Stops processing and frees everything. Safe to call more than once. */
     public void release() {
         if( released )
@@ -406,6 +467,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
         surfaceTexture = new SurfaceTexture(oesTexture);
         surfaceTexture.setDefaultBufferSize(width, height);
+        inputWidth = width;
+        inputHeight = height;
         inputSurface = new Surface(surfaceTexture);
         surfaceTexture.setOnFrameAvailableListener(this, handler);
 
@@ -422,6 +485,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( released || surfaceTexture == null )
             return;
         try {
+            long start = System.nanoTime();
             surfaceTexture.updateTexImage();
             long timestamp = surfaceTexture.getTimestamp();
             if( timestamp == lastTimestamp ) {
@@ -441,7 +505,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture);
             GLES20.glUniform1i(uTexLoc, 0);
             GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
-            GLES20.glUniform2f(uTexelLoc, 1.0f / width, 1.0f / height);
+            // neighbour taps one camera pixel apart, so de-sharpening works at the scale the camera sharpened
+            GLES20.glUniform2f(uTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
             GLES20.glUniform1f(uDeringLoc, params[P_DERING]);
             GLES20.glUniform1f(uSoftenLoc, params[P_SOFTEN]);
             GLES20.glUniform1f(uSatLoc, params[P_SAT]);
@@ -473,11 +538,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             EGLExt.eglPresentationTimeANDROID(display, eglSurface, timestamp + timestampOffset);
             EGL14.eglSwapBuffers(display, eglSurface);
 
-            frameCount++;
             long now = System.nanoTime();
+            meter.onFrame(timestamp, now - start);
+            frameCount++;
             if( now - lastLogTime > 2000000000L ) {
                 lastLogTime = now;
-                Log.d(TAG, "frames processed so far: " + frameCount);
+                Log.d(TAG, "frames: " + frameCount + ", fps: " + meter.getFps() + ", dropped: " + meter.getDroppedFrames()
+                        + ", ms per frame: " + meter.getProcessMs() + ", " + inputWidth + "x" + inputHeight + " -> " + width + "x" + height);
             }
         }
         catch(RuntimeException e) {
