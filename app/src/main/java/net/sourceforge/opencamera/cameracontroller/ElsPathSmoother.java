@@ -33,6 +33,11 @@ public class ElsPathSmoother {
     // light smoothing a strong mode falls back to near the edge of the margin (null: none)
     private final double[] baseSigma = new double[3];
     private boolean hasBase;
+    private double baseFrames = BASE_SIGMA_FRAMES;
+    // a change of smoothing (Auto mode) in progress: eased in, as a sudden change would jolt
+    // the picture
+    private double[] sigmaTarget;
+    private double sigmaEase;
     private final double rampDown;
     private final double rampUp;
 
@@ -104,12 +109,55 @@ public class ElsPathSmoother {
      *  margin; the default suits 30 fps.
      */
     public void setBaseSigma(double frames) {
+        baseFrames = frames;
+        updateBase();
+    }
+
+    private void updateBase() {
         boolean stronger = false;
         for(int i = 0; i < 3; i++) {
-            baseSigma[i] = Math.min(sigma[i], Math.max(0.5, frames));
+            baseSigma[i] = Math.min(sigma[i], Math.max(0.5, baseFrames));
             stronger |= sigma[i] > baseSigma[i] * 1.01;
         }
         hasBase = stronger;
+    }
+
+    /**
+     * Changes the smoothing strength while running (Auto mode), easing to it.
+     * @param frames     The new strength per axis (pitch, yaw, roll), in frames.
+     * @param easeFrames Roughly how many frames the change takes.
+     */
+    public void setSigma(double[] frames, double easeFrames) {
+        sigmaTarget = new double[3];
+        for(int i = 0; i < 3; i++)
+            sigmaTarget[i] = Math.max(0.5, frames[i]);
+        sigmaEase = easeFrames <= 1.0 ? 1.0 : 1.0 / easeFrames;
+    }
+
+    /** The smoothing strength in use now, per axis (frames). */
+    public double[] getSigma() {
+        return sigma.clone();
+    }
+
+    /** One frame's step of a change of smoothing (see setSigma()). Eased on a log scale, so
+     *  going from light to strong smoothing takes as long as going back.
+     */
+    private void easeSigma() {
+        if( sigmaTarget == null )
+            return;
+        boolean done = true;
+        for(int i = 0; i < 3; i++) {
+            double log = Math.log(sigma[i]), target = Math.log(sigmaTarget[i]);
+            double next = log + (target - log) * sigmaEase;
+            if( Math.abs(target - next) < 0.005 )
+                next = target;
+            else
+                done = false;
+            sigma[i] = Math.exp(next);
+        }
+        if( done )
+            sigmaTarget = null;
+        updateBase();
     }
 
     /**
@@ -380,6 +428,7 @@ public class ElsPathSmoother {
         if( m < oldest )
             m = oldest;
         int limit = Math.max(m, lastKnown);
+        easeSigma();
         double[] rate = rate(m, oldest);
         double[] mode = steadyCorrection(m, limit, oldest, sigma, true);
         double[] base = hasBase ? steadyCorrection(m, limit, oldest, baseSigma, false) : null;

@@ -28,6 +28,7 @@ public class ElsMotionEstimator {
     private static final int BORDER = 8; // no new points this close to the edge
     private static final double MIN_CORNER_SCORE = 150.0; // smallest eigenvalue of the 5x5 gradient matrix
     private static final int RANSAC_ITERATIONS = 80;
+    private static final int RANSAC_ITERATIONS_LIGHT = 50;
     private static final double MAX_ROTATION = Math.toRadians(10.0); // per frame; more is a bad estimate
 
     /** The result for one frame. */
@@ -112,6 +113,7 @@ public class ElsMotionEstimator {
     private int targetId = -1;
     private double targetX, targetY; // in the previous frame
     private volatile double[] targetRequest; // {id, x, y} from another thread, or null
+    private volatile boolean light = false; // less work: see setLight()
 
     /**
      * @param width     Analysis frame width; at least 64.
@@ -157,6 +159,14 @@ public class ElsMotionEstimator {
     }
 
     /** Forgets the previous frame, e.g. after a gap in the frames. */
+    /** Less work per frame (ElsLoadGovernor.LEVEL_LIGHT): new points only in half of the grid
+     *  cells (a checkerboard, so they stay spread over the frame), about half the points in all,
+     *  and fewer rotations tried. Any thread.
+     */
+    public void setLight(boolean light) {
+        this.light = light;
+    }
+
     public void reset() {
         havePrev = false;
         count = 0;
@@ -663,7 +673,8 @@ public class ElsMotionEstimator {
         double[] best = null;
         int bestCount = -1;
         double[] p = new double[2];
-        for(int it = 0; it < RANSAC_ITERATIONS; it++) {
+        int iterations = light ? RANSAC_ITERATIONS_LIGHT : RANSAC_ITERATIONS;
+        for(int it = 0; it < iterations; it++) {
             int i = (int)((nextRandom() >>> 1) % n);
             int j = (int)((nextRandom() >>> 1) % n);
             if( i == j )
@@ -843,10 +854,14 @@ public class ElsMotionEstimator {
         }
         float[] gxImg = prevGx[0];
         float[] gyImg = prevGy[0];
-        for(int cell = 0; cell < GRID_X * GRID_Y && count < maxPoints; cell++) {
+        boolean half = light;
+        int limit = half ? maxPoints / 2 : maxPoints;
+        for(int cell = 0; cell < GRID_X * GRID_Y && count < limit; cell++) {
             if( occupied[cell] )
                 continue;
             int cxCell = cell % GRID_X, cyCell = cell / GRID_X;
+            if( half && ((cxCell + cyCell) & 1) != 0 )
+                continue;
             int x0 = Math.max(BORDER, cxCell * width / GRID_X);
             int x1 = Math.min(width - BORDER, (cxCell + 1) * width / GRID_X);
             int y0 = Math.max(BORDER, cyCell * height / GRID_Y);

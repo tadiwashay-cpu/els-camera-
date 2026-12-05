@@ -14,12 +14,15 @@ public class ElsStabilizeMode {
     public static final int PAN = 2;
     public static final int SUPER_STEADY = 3;
     public static final int LOCK = 4;
-    public static final int COUNT = 5;
+    /** Picks Standard, Walk, Pan or Super Steady as it goes, from the measured motion (see
+     *  ElsAutoMode). Starts with Standard's smoothing. */
+    public static final int AUTO = 5;
+    public static final int COUNT = 6;
 
     public static final String PREF = "preference_els_stabilize_mode";
     public static final String PREF_DEFAULT = "standard";
-    private static final String[] PREF_VALUES = {"standard", "walk", "pan", "super_steady", "lock"};
-    private static final String[] NAMES = {"Standard", "Walk", "Pan", "Super Steady", "Lock on point"};
+    private static final String[] PREF_VALUES = {"standard", "walk", "pan", "super_steady", "lock", "auto"};
+    private static final String[] NAMES = {"Standard", "Walk", "Pan", "Super Steady", "Lock on point", "Auto"};
 
     public final int id;
     /** How far ahead (and back) the smoothing looks, in seconds. Longer needs more stored frames. */
@@ -61,6 +64,10 @@ public class ElsStabilizeMode {
                 // keep a chosen point (tap the screen while recording) where it is in the picture,
                 // following it smoothly if it moves; like Super Steady until a point is chosen
                 return new ElsStabilizeMode(LOCK, 0.4, 0.17, 0.17, 0.17, 1.25, 1.15, 0.1);
+            case AUTO:
+                // the longest lookahead any of its modes needs, and a crop between Standard's
+                // and Super Steady's; the smoothing follows the mode chosen
+                return new ElsStabilizeMode(AUTO, 0.5, 0.075, 0.075, 0.075, 1.25, 1.15, 0.0);
             default:
                 // hand tremor only: natural movement is kept
                 return new ElsStabilizeMode(STANDARD, 0.15, 0.075, 0.075, 0.075, 1.2, 1.1, 0.0);

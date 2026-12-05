@@ -13,8 +13,8 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done: 29.4 fps at 2K, 30 fps Performance on the 12C |
 | 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | Done: very good on the 12C, 27+ fps at 2K (after the readback fix, phone at 22% battery) |
 | 6 | Rolling-shutter mesh warp and horizon lock | Done: wobble gone on the 12C |
-| 7 | Walk, Pan, Super Steady and Lock on point modes | Done, needs testing on the 12C |
-| 8 | Polish: thermal tuning, post-record pass, Auto mode | |
+| 7 | Walk, Pan, Super Steady and Lock on point modes | Done, tested on the 12C |
+| 8 | Polish: thermal tuning, Auto mode (post-record pass not needed) | Done, needs testing on the 12C |
 | 9 | Light and colour engine: low-cost iPhone-style processing (plan below) | Last phase |
 
 ## Phase 4 notes
@@ -121,6 +121,32 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   on a still and a moving point (held within 0.04 degrees), and point tracking on synthetic
   frames (within 0.18 pixels, for a point on a moving object and for still points on plain
   and detailed areas).
+
+## Phase 8 notes (Auto mode, load and heat)
+
+- Auto mode (a sixth stabilization mode): reads the camera's measured turn over the last 1.5 s
+  and picks a mode. Footstep bounce (pitch and roll moving at about 1 to 5 Hz: the rate
+  smoothed over 1/6 s, which removes hand tremor, less the rate smoothed over 0.5 s) means
+  Walk; a steady turn of over 5 degrees a second means Pan; holding still (under 2 degrees a
+  second once tremor is smoothed out) means Super Steady; anything else Standard. A new mode
+  must be seen for 0.6 s, a chosen one is kept at least 1.5 s, and the thresholds to leave a
+  mode are lower than to enter it, so it doesn't flicker. The smoothing eases to the new
+  mode's over about 0.7 s, so a switch never jolts the picture. Auto uses a 0.5 s lookahead and
+  a 1.25 crop (Quality) / 1.15 (Performance). The HUD shows "Auto: Walk" and so on.
+- Load and heat: a governor watches Android's thermal status (Android 10+) and how long the
+  analysis takes against the frame time. When the phone is warm (MODERATE), or the analysis
+  takes over 80% of the frame time for 1 s, or frames get recorded before their lookahead is
+  known, the analysis follows about half as many points (40% less time, same accuracy in
+  tests). If that's not enough, or the phone is hot (SEVERE), only every other frame is
+  analysed (the motion is spread over the two frames; just as accurate in tests). It steps
+  back one level after 8 s of calm. Recorded frames are never dropped for this. The HUD shows
+  "light analysis" / "half-rate analysis", with "warm"/"hot" when it's the temperature.
+- Post-record stabilization pass: not needed. The live pipeline holds 27 to 30 fps at 2K with
+  the full lookahead, which is what the post-record pass was the fallback for.
+- Tests: Auto mode picks the right mode for standing still, walking, panning and moving about,
+  switches still -> pan -> still without flicker (pan picked 0.9 s after it starts), and a
+  change of smoothing adds no jolt. The governor steps up on heat and on slow analysis, eases
+  back after cooling, and doesn't oscillate at half rate. The lighter analysis stays accurate.
 
 ## Redmi 12C findings (capability report, Dec 2026)
 

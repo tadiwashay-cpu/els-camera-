@@ -460,7 +460,10 @@ public abstract class CameraController {
         public double crop_zoom = 0.0; // the stabilization's crop, 0 if not stabilizing
         public int stabilize_mode = 0; // one of ElsStabilizeMode's constants
         public int target_status = 0; // one of ElsMotionEstimator's TARGET_ values
-        public float target_x = Float.NaN, target_y = Float.NaN; // lock on point: where the point is in the recording (0..1, top left first), NaN if none
+        public float target_x = Float.NaN, target_y = Float.NaN;
+        public int auto_mode = -1; // Auto mode: the mode chosen now (ElsStabilizeMode), else -1
+        public int load_level = 0; // ElsLoadGovernor.LEVEL_*: how much the analysis is cut back
+        public int thermal_status = 0; // PowerManager.THERMAL_STATUS_* (0 if not known) // lock on point: where the point is in the recording (0..1, top left first), NaN if none
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms) {
             this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f, 0, -1.0f, Float.NaN);

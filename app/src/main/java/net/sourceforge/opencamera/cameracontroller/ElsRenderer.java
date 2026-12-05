@@ -383,6 +383,15 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private ElsStabilizeMode stabilizeMode = ElsStabilizeMode.get(ElsStabilizeMode.STANDARD);
     private double targetSigmaFrames = 3.0;
     private volatile double cropZoomUsed = 0.0;
+    // Auto mode (GL thread), or null
+    private ElsAutoMode autoMode;
+    private int autoApplied = ElsStabilizeMode.STANDARD;
+    private volatile int autoChosen = -1; // for the HUD, -1 if not Auto
+    private double sigmaCapFrames = 2.0, frameRateUsed = 30.0;
+    // keeping the work within what the phone can sustain
+    private final ElsLoadGovernor governor = new ElsLoadGovernor();
+    private volatile int loadLevel = ElsLoadGovernor.LEVEL_FULL;
+    private boolean analyseEveryOther = false; // GL thread
     // lock on a point
     private int nextTargetId = 0; // GL thread
     private volatile int activeTargetId = -1;
@@ -778,6 +787,26 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return targetV;
     }
 
+    /** Android's thermal status (PowerManager.THERMAL_STATUS_*), so the work can be cut back
+     *  when the phone is warm. Any thread. */
+    public void setThermalStatus(int status) {
+        governor.setThermalStatus(status);
+    }
+
+    /** How much the analysis is cut back: one of ElsLoadGovernor's LEVEL_ values. */
+    public int getLoadLevel() {
+        return loadLevel;
+    }
+
+    public int getThermalStatus() {
+        return governor.getThermalStatus();
+    }
+
+    /** In Auto mode, the mode it has chosen (one of ElsStabilizeMode's constants), else -1. */
+    public int getAutoMode() {
+        return autoChosen;
+    }
+
     /** The stabilization mode, one of ElsStabilizeMode's constants. */
     public int getStabilizeMode() {
         return stabilizeMode.id;
@@ -1093,6 +1122,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         for(int i = 0; i < 3; i++)
             sigma[i] = Math.min(lookahead / 2.0, frameRate * mode.sigmaSeconds[i]);
         smoother = new ElsPathSmoother(warp, lookahead, sigma, 0.12 * perFrame, 0.04 * perFrame);
+        sigmaCapFrames = lookahead / 2.0;
+        frameRateUsed = frameRate;
+        autoMode = mode.id == ElsStabilizeMode.AUTO ? new ElsAutoMode(frameRate) : null;
+        autoApplied = ElsStabilizeMode.STANDARD;
+        autoChosen = autoMode != null ? ElsStabilizeMode.STANDARD : -1;
+        loadLevel = ElsLoadGovernor.LEVEL_FULL;
+        analyseEveryOther = false;
         smoother.setBaseSigma(Math.min(lookahead / 2.0, frameRate * ElsStabilizeMode.get(ElsStabilizeMode.STANDARD).sigmaSeconds[0]));
         targetSigmaFrames = Math.max(1.0, frameRate * (mode.targetSigmaSeconds > 0.0 ? mode.targetSigmaSeconds : 0.1));
         activeTargetId = -1;
@@ -1346,8 +1382,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             ringFrame[slot] = index;
             ringTimestamp[slot] = timestamp;
 
-            // the small grey copy, unless there's nowhere to put it
-            if( gles3 ? hasReadbackBuffer() : pendingAnalyses.get() < MAX_PENDING_ANALYSES ) {
+            // the small grey copy, unless there's nowhere to put it (or the phone needs the
+            // analysis cut back to every other frame)
+            boolean analyseThis = !analyseEveryOther || (index & 1) == 0;
+            if( analyseThis && (gles3 ? hasReadbackBuffer() : pendingAnalyses.get() < MAX_PENDING_ANALYSES) ) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebuffer);
                 GLES20.glViewport(0, 0, analysisWidth / 4, analysisHeight);
                 GLES20.glUseProgram(analysisProgram);
@@ -1556,6 +1594,22 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private void applyMotion(Motion motion) {
         smoother.addMotion(motion.from, motion.to, motion.result.rotation);
         ElsMotionEstimator.Result result = motion.result;
+        if( autoMode != null && motion.from >= 0 && motion.to > motion.from ) {
+            autoMode.addMotion(result.rotation, motion.to - motion.from);
+            int chosen = autoMode.getMode();
+            if( chosen != autoApplied ) {
+                // ease into the new mode's smoothing over about 0.7 s, so it doesn't jolt
+                ElsStabilizeMode m = ElsStabilizeMode.get(chosen);
+                double[] sigma = new double[3];
+                for(int i = 0; i < 3; i++)
+                    sigma[i] = Math.min(sigmaCapFrames, frameRateUsed * m.sigmaSeconds[i]);
+                smoother.setSigma(sigma, 0.7 * frameRateUsed);
+                autoApplied = chosen;
+                autoChosen = chosen;
+                Log.d(TAG, "auto mode: " + m.name() + " (pan " + autoMode.getPanRate() + ", bounce " + autoMode.getBounceRate()
+                        + ", movement " + autoMode.getMovement() + " deg/s)");
+            }
+        }
         int target = activeTargetId;
         if( target >= 0 && result.targetId == target && result.targetStatus != ElsMotionEstimator.TARGET_NONE && result.targetRay != null ) {
             smoother.addTarget(motion.to, target, result.targetRay, targetSigmaFrames);
@@ -1667,6 +1721,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         }
         ringFrame[slot] = -1;
         nextOutputIndex = index + 1;
+
+        // how much work the analysis may do from now on
+        int level = governor.update(analysisMs, nominalIntervalNs / 1.0e6, lateFrames);
+        if( level != loadLevel ) {
+            Log.d(TAG, "load level " + loadLevel + " -> " + level + " (analysis " + analysisMs + " ms, thermal " + governor.getThermalStatus() + ")");
+            loadLevel = level;
+            if( estimator != null )
+                estimator.setLight(level >= ElsLoadGovernor.LEVEL_LIGHT);
+            analyseEveryOther = level >= ElsLoadGovernor.LEVEL_MINIMUM;
+        }
 
         long now = System.nanoTime();
         meter.onFrame(timestamp, glBusyNs + (now - start));

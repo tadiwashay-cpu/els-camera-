@@ -1,6 +1,8 @@
 package net.sourceforge.opencamera.test;
 
+import net.sourceforge.opencamera.cameracontroller.ElsAutoMode;
 import net.sourceforge.opencamera.cameracontroller.ElsGravity;
+import net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor;
 import net.sourceforge.opencamera.cameracontroller.ElsMath;
 import net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator;
 import net.sourceforge.opencamera.cameracontroller.ElsPathSmoother;
@@ -162,14 +164,23 @@ public class ElsStabilizationTest {
 
     /** Runs the estimator over a sequence and returns {mean error, max error} in degrees. */
     private static double[] runEstimator(double[][] path, boolean movingObject, int[] lostCount) {
+        return runEstimator(path, movingObject, lostCount, false, 1);
+    }
+
+    /**
+     * @param light Whether the estimator does less work (ElsLoadGovernor.LEVEL_LIGHT).
+     * @param every Analyse every this many frames (2 at ElsLoadGovernor.LEVEL_MINIMUM).
+     */
+    private static double[] runEstimator(double[][] path, boolean movingObject, int[] lostCount, boolean light, int every) {
         int w = 640, h = 360;
         Scene scene = new Scene(1);
         Random noise = new Random(2);
         ElsMotionEstimator estimator = new ElsMotionEstimator(w, h, FOCAL_NORM);
+        estimator.setLight(light);
         double sum = 0.0, max = 0.0;
         long time = 0;
         int n = 0;
-        for(int k = 0; k < path.length; k++) {
+        for(int k = 0; k < path.length; k += every) {
             double[] img = scene.render(path[k], w, h, FOCAL_NORM, noise, movingObject ? 9.0 * k : -1.0);
             ElsMotionEstimator.Result result = estimator.estimate(toBytes(img));
             if( k == 0 ) {
@@ -180,7 +191,7 @@ public class ElsStabilizationTest {
                 lostCount[0]++;
                 continue;
             }
-            double err = angleBetween(result.rotation, trueMotion(path[k - 1], path[k])) / DEG;
+            double err = angleBetween(result.rotation, trueMotion(path[k - every], path[k])) / DEG;
             sum += err;
             max = Math.max(max, err);
             n++;
@@ -188,7 +199,7 @@ public class ElsStabilizationTest {
                 time += result.timeNs;
         }
         System.out.println("estimator: mean error " + (sum / n) + " deg, max " + max + " deg, lost " + lostCount[0]
-                + ", mean time " + (time / 1.0e6 / (path.length - 4)) + " ms");
+                + ", mean time " + (time / 1.0e6 / Math.max(1, n - 3)) + " ms");
         return new double[]{sum / n, max};
     }
 
@@ -951,5 +962,255 @@ public class ElsStabilizationTest {
         drift = targetDrift(steady, targets, 40, 185);
         System.out.println("lock, moving target: held within " + drift / DEG + " deg");
         assertTrue("the moving target wandered: " + drift / DEG, drift < 0.15 * DEG);
+    }
+
+    // ---- Phase 8: Auto mode ----
+
+    /** Hand tremor while holding the phone (degrees): two wobbles at 6 to 9 Hz, plus noise. */
+    private static double[] tremor(int k, Random noise) {
+        double t = k / 30.0;
+        double a = 0.15 * Math.sin(2 * Math.PI * 6.3 * t) + 0.1 * Math.sin(2 * Math.PI * 8.7 * t + 1.0);
+        double b = 0.12 * Math.sin(2 * Math.PI * 7.1 * t + 2.0) + 0.1 * Math.sin(2 * Math.PI * 9.3 * t);
+        return new double[]{a + 0.03 * noise.nextGaussian(), b + 0.03 * noise.nextGaussian(), 0.3 * a};
+    }
+
+    /** A camera path (camera to world per frame) from yaw, pitch and roll in degrees. */
+    private static double[] orientation(double yawDeg, double pitchDeg, double rollDeg) {
+        return ElsMath.normalize(ElsMath.mul(ElsMath.mul(ElsMath.fromRotationVector(0, yawDeg * DEG, 0),
+                ElsMath.fromRotationVector(pitchDeg * DEG, 0, 0)), ElsMath.fromRotationVector(0, 0, rollDeg * DEG)));
+    }
+
+    /** The Auto mode's choice at each frame of a path. */
+    private static int[] autoModes(double[][] path) {
+        ElsAutoMode auto = new ElsAutoMode(30.0);
+        int[] modes = new int[path.length];
+        for(int k = 1; k < path.length; k++) {
+            auto.addMotion(trueMotion(path[k - 1], path[k]), 1);
+            modes[k] = auto.getMode();
+        }
+        System.out.println("  measures at the end: pan " + auto.getPanRate() + ", bounce " + auto.getBounceRate()
+                + ", movement " + auto.getMovement() + " deg/s");
+        return modes;
+    }
+
+    /** The mode chosen over most of frames [from, to). */
+    private static int dominantMode(int[] modes, int from, int to) {
+        int[] counts = new int[ElsStabilizeMode.COUNT];
+        for(int k = from; k < to; k++)
+            counts[modes[k]]++;
+        int best = 0;
+        for(int i = 1; i < counts.length; i++)
+            if( counts[i] > counts[best] )
+                best = i;
+        return best;
+    }
+
+    private static int modeChanges(int[] modes, int from, int to) {
+        int n = 0;
+        for(int k = from + 1; k < to; k++)
+            if( modes[k] != modes[k - 1] )
+                n++;
+        return n;
+    }
+
+    @Test
+    public void testAutoModeChoices() {
+        int frames = 240; // 8 s
+        Random noise = new Random(11);
+        // standing still, holding the phone: tremor and a slow drift
+        double[][] still = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double[] tr = tremor(k, noise);
+            still[k] = orientation(0.3 * Math.sin(k / 30.0 * 0.4) + tr[1], 0.2 * Math.sin(k / 30.0 * 0.3) + tr[0], tr[2]);
+        }
+        System.out.println("auto, standing still:");
+        int[] modes = autoModes(still);
+        assertEquals(ElsStabilizeMode.SUPER_STEADY, dominantMode(modes, 90, frames));
+        assertEquals(ElsStabilizeMode.SUPER_STEADY, modes[frames - 1]);
+
+        // walking: footsteps bob the camera (2 Hz) while turning gently, with tremor
+        double[][] walk = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double t = k / 30.0;
+            double[] tr = tremor(k, noise);
+            walk[k] = orientation(3.0 * t + tr[1], 0.8 * Math.sin(2 * Math.PI * 1.9 * t) + tr[0],
+                    0.5 * Math.sin(2 * Math.PI * 0.95 * t) + tr[2]);
+        }
+        System.out.println("auto, walking:");
+        modes = autoModes(walk);
+        assertEquals(ElsStabilizeMode.WALK, dominantMode(modes, 90, frames));
+        assertEquals(ElsStabilizeMode.WALK, modes[frames - 1]);
+
+        // a slow pan (15 deg/s) with tremor
+        double[][] pan = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double[] tr = tremor(k, noise);
+            pan[k] = orientation(15.0 * k / 30.0 + tr[1], tr[0], tr[2]);
+        }
+        System.out.println("auto, panning:");
+        modes = autoModes(pan);
+        assertEquals(ElsStabilizeMode.PAN, dominantMode(modes, 90, frames));
+        assertEquals(ElsStabilizeMode.PAN, modes[frames - 1]);
+
+        // moving the camera about to follow things, no steady turn and no footsteps
+        double[][] handheld = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double t = k / 30.0;
+            double[] tr = tremor(k, noise);
+            handheld[k] = orientation(2.0 * Math.sin(2 * Math.PI * 0.9 * t) + 1.0 * Math.sin(2 * Math.PI * 1.3 * t + 1.0) + tr[1],
+                    1.5 * Math.sin(2 * Math.PI * 0.7 * t + 2.0) + tr[0], tr[2]);
+        }
+        System.out.println("auto, moving about:");
+        modes = autoModes(handheld);
+        assertEquals(ElsStabilizeMode.STANDARD, dominantMode(modes, 90, frames));
+    }
+
+    @Test
+    public void testAutoModeSwitchesWithoutFlicker() {
+        // 5 s standing still, then a 6 s pan, then 5 s still again
+        int frames = 480;
+        Random noise = new Random(12);
+        double[][] path = new double[frames][];
+        double yaw = 0.0;
+        for(int k = 0; k < frames; k++) {
+            boolean panning = k >= 150 && k < 330;
+            if( panning )
+                yaw += 20.0 / 30.0;
+            double[] tr = tremor(k, noise);
+            path[k] = orientation(yaw + tr[1], tr[0], tr[2]);
+        }
+        int[] modes = autoModes(path);
+        int panFrom = -1, stillFrom = -1;
+        for(int k = 150; k < frames && panFrom < 0; k++)
+            if( modes[k] == ElsStabilizeMode.PAN )
+                panFrom = k;
+        for(int k = 330; k < frames && stillFrom < 0; k++)
+            if( modes[k] == ElsStabilizeMode.SUPER_STEADY )
+                stillFrom = k;
+        System.out.println("auto: pan chosen " + (panFrom - 150) / 30.0 + " s after it started, still again "
+                + (stillFrom - 330) / 30.0 + " s after it stopped; " + modeChanges(modes, 90, frames) + " changes");
+        assertTrue("pan not chosen in time: " + panFrom, panFrom > 150 && panFrom < 150 + 45);
+        assertTrue("still not chosen in time: " + stillFrom, stillFrom > 330 && stillFrom < 330 + 90);
+        // still -> pan -> (maybe Standard on the way) -> still: no back and forth
+        assertTrue(modeChanges(modes, 90, frames) <= 3);
+    }
+
+    @Test
+    public void testSmoothingChangeHasNoJolt() {
+        // a path with tremor and a slow turn; halfway the smoothing changes from Standard to
+        // Super Steady strength. The picture must not jump when it does.
+        double focal = FOCAL_NORM;
+        ElsWarp warp = new ElsWarp(2560, 1440, focal, 1.33);
+        int frames = 300, lookahead = 15;
+        Random noise = new Random(13);
+        double[][] path = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double[] tr = tremor(k, noise);
+            path[k] = orientation(2.0 * k / 30.0 + tr[1], tr[0], tr[2]);
+        }
+        double[] maxJump = new double[2];
+        for(int run = 0; run < 2; run++) {
+            ElsPathSmoother smoother = new ElsPathSmoother(warp, lookahead, 2.25, 0.12, 0.04);
+            double[] previous = null;
+            for(int k = 0; k < frames; k++) {
+                smoother.addMotion(k - 1, k, k == 0 ? ElsMath.identity() : trueMotion(path[k - 1], path[k]));
+                int m = k - lookahead;
+                if( m < 0 )
+                    continue;
+                if( run == 1 && m == 150 )
+                    smoother.setSigma(new double[]{6.0, 6.0, 6.0}, 20.0);
+                // the steady camera's orientation: the real one turned by the correction
+                double[] steady = ElsMath.mul(path[m], smoother.correction(m));
+                if( previous != null && m > 40 ) {
+                    // frame-to-frame change of the steady view, less the turn (2 deg/s)
+                    double step = ElsMath.angle(ElsMath.mul(ElsMath.conj(previous), steady));
+                    maxJump[run] = Math.max(maxJump[run], Math.abs(step - 2.0 / 30.0 * DEG));
+                }
+                previous = steady;
+            }
+        }
+        System.out.println("smoothing change: largest frame-to-frame wobble " + maxJump[0] / DEG + " deg without a change, "
+                + maxJump[1] / DEG + " deg with one");
+        assertTrue("jolt when the smoothing changed: " + maxJump[1] / DEG, maxJump[1] < Math.max(1.5 * maxJump[0], 0.01 * DEG));
+    }
+
+    // ---- Phase 8: load governor ----
+
+    @Test
+    public void testEstimatorLighterWork() {
+        // the cut-back analysis is still accurate: fewer points, and every other frame
+        Random random = new Random(4);
+        double[][] path = new double[40][];
+        double[] q = ElsMath.identity();
+        for(int k = 0; k < path.length; k++) {
+            double[] step = ElsMath.fromRotationVector(random.nextGaussian() * 0.3 * DEG, random.nextGaussian() * 0.3 * DEG, random.nextGaussian() * 0.1 * DEG);
+            q = ElsMath.normalize(ElsMath.mul(q, step));
+            path[k] = q;
+        }
+        int[] lost = {0};
+        System.out.print("light: ");
+        double[] light = runEstimator(path, true, lost, true, 1);
+        assertEquals(0, lost[0]);
+        assertTrue("light mean error " + light[0], light[0] < 0.03);
+        System.out.print("light, every other frame: ");
+        double[] minimum = runEstimator(path, true, lost, true, 2);
+        assertEquals(0, lost[0]);
+        assertTrue("every other frame mean error " + minimum[0], minimum[0] < 0.03);
+    }
+
+    @Test
+    public void testLoadGovernor() {
+        double frameMs = 1000.0 / 30.0;
+        // calm: stays at full
+        ElsLoadGovernor governor = new ElsLoadGovernor();
+        for(int k = 0; k < 300; k++)
+            assertEquals(ElsLoadGovernor.LEVEL_FULL, governor.update(12.0, frameMs, 0));
+
+        // the phone gets warm, then hot, then cools down
+        governor.setThermalStatus(ElsLoadGovernor.THERMAL_MODERATE);
+        assertEquals(ElsLoadGovernor.LEVEL_LIGHT, governor.update(12.0, frameMs, 0));
+        governor.setThermalStatus(ElsLoadGovernor.THERMAL_SEVERE);
+        assertEquals(ElsLoadGovernor.LEVEL_MINIMUM, governor.update(12.0, frameMs, 0));
+        governor.setThermalStatus(ElsLoadGovernor.THERMAL_NONE);
+        int k = 0;
+        while( governor.update(12.0, frameMs, 0) != ElsLoadGovernor.LEVEL_FULL && k < 3000 )
+            k++;
+        System.out.println("governor: back to full " + k / 30.0 + " s after cooling");
+        assertTrue(k > 30 * 8 && k < 30 * 20); // eases back, one level at a time
+
+        // the analysis takes most of the frame time: steps up within a couple of seconds
+        governor = new ElsLoadGovernor();
+        int first = -1, second = -1;
+        for(k = 0; k < 150; k++) {
+            int level = governor.update(30.0, frameMs, 0);
+            if( level >= 1 && first < 0 )
+                first = k;
+            if( level >= 2 && second < 0 )
+                second = k;
+        }
+        System.out.println("governor: slow analysis, light after " + first / 30.0 + " s, minimum after " + second / 30.0 + " s");
+        assertTrue(first > 0 && first <= 35);
+        assertTrue(second > first && second <= 70);
+        // still 30 ms per analysed frame, but at minimum that's only every other frame: it must
+        // not step down (which would be busy again) and back up, over and over
+        int changes = 0, previous = governor.getLevel();
+        for(k = 0; k < 900; k++) {
+            int level = governor.update(30.0, frameMs, 0);
+            if( level != previous )
+                changes++;
+            previous = level;
+        }
+        assertEquals(0, changes);
+        assertEquals(ElsLoadGovernor.LEVEL_MINIMUM, previous);
+
+        // frames recorded early (late analysis): steps up at once
+        governor = new ElsLoadGovernor();
+        long late = 0;
+        int level = ElsLoadGovernor.LEVEL_FULL;
+        for(k = 0; k < 10 && level == ElsLoadGovernor.LEVEL_FULL; k++) {
+            late++;
+            level = governor.update(15.0, frameMs, late);
+        }
+        assertEquals(ElsLoadGovernor.LEVEL_LIGHT, level);
     }
 }

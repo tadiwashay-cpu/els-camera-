@@ -279,6 +279,7 @@ public class CameraController2 extends CameraController {
     private Surface video_recorder_surface;
     // ELS: GPU stage between the camera and the video recorder, or null if not in use
     private volatile ElsRenderer els_renderer;
+    private Object els_thermal_listener; // PowerManager.OnThermalStatusChangedListener (API 29+), or null
     // ELS: frame rate and dropped frames of the camera's own results, for the HUD when there is no GPU stage
     private final ElsFrameMeter els_camera_meter = new ElsFrameMeter();
     private static final int ELS_MAX_CAPTURE_WIDTH = 2560;
@@ -1471,8 +1472,55 @@ public class CameraController2 extends CameraController {
             renderer = els_renderer;
             els_renderer = null;
         }
+        stopElsThermalListener();
         if( renderer != null ) {
             renderer.release();
+        }
+    }
+
+    /** ELS: passes the phone's thermal status to the renderer, which cuts back the analysis
+     *  when the phone is warm (Android 10+; on older versions only the analysis time is used).
+     */
+    private void startElsThermalListener(final ElsRenderer renderer) {
+        if( Build.VERSION.SDK_INT < Build.VERSION_CODES.Q )
+            return;
+        try {
+            android.os.PowerManager power = (android.os.PowerManager)context.getSystemService(Context.POWER_SERVICE);
+            if( power == null )
+                return;
+            android.os.PowerManager.OnThermalStatusChangedListener listener = new android.os.PowerManager.OnThermalStatusChangedListener() {
+                @Override
+                public void onThermalStatusChanged(int status) {
+                    Log.d(TAG, "thermal status: " + status);
+                    renderer.setThermalStatus(status);
+                }
+            };
+            renderer.setThermalStatus(power.getCurrentThermalStatus());
+            power.addThermalStatusListener(listener);
+            synchronized( background_camera_lock ) {
+                els_thermal_listener = listener;
+            }
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to watch the thermal status: " + e);
+        }
+    }
+
+    private void stopElsThermalListener() {
+        Object listener;
+        synchronized( background_camera_lock ) {
+            listener = els_thermal_listener;
+            els_thermal_listener = null;
+        }
+        if( listener == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q )
+            return;
+        try {
+            android.os.PowerManager power = (android.os.PowerManager)context.getSystemService(Context.POWER_SERVICE);
+            if( power != null )
+                power.removeThermalStatusListener((android.os.PowerManager.OnThermalStatusChangedListener)listener);
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to stop watching the thermal status: " + e);
         }
     }
 
@@ -1590,6 +1638,8 @@ public class CameraController2 extends CameraController {
             return recorder_surface;
         }
         els_renderer = renderer;
+        if( stabilizing )
+            startElsThermalListener(renderer);
         StringBuilder message = new StringBuilder("ELS");
         if( stabilizing )
             message.append(" stabilization on").append(stabilize_mode.id != ElsStabilizeMode.STANDARD ? " (" + stabilize_mode.name() + ")" : "");
@@ -1725,6 +1775,9 @@ public class CameraController2 extends CameraController {
             status.target_status = renderer.getTargetStatus();
             status.target_x = renderer.getTargetU();
             status.target_y = renderer.getTargetV();
+            status.auto_mode = renderer.getAutoMode();
+            status.load_level = renderer.getLoadLevel();
+            status.thermal_status = renderer.getThermalStatus();
             return status;
         }
         return new ElsStatus(0, 0, 0, 0, els_camera_meter.getFps(), els_camera_meter.getDroppedFrames(), -1.0f);

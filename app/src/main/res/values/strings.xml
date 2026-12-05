@@ -1176,6 +1176,7 @@
         <item>Pan: even, level sweeps</item>
         <item>Super Steady: as smooth as possible (more crop)</item>
         <item>Lock on point: tap the screen while recording to hold that point in place</item>
+        <item>Auto: picks Walk, Pan, Super Steady or Standard as you film</item>
     </string-array>
     <string-array name="preference_els_stabilize_mode_values" translatable="false">
         <item>standard</item>
@@ -1183,6 +1184,7 @@
         <item>pan</item>
         <item>super_steady</item>
         <item>lock</item>
+        <item>auto</item>
     </string-array>
     <string name="els_lock_tap_hint">Lock on point: tap what to hold in place once recording</string>
     <string name="els_lock_locked">Locked on point: tap elsewhere to move it, double-tap to release</string>

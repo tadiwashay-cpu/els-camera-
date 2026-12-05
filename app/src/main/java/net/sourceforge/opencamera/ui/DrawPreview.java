@@ -1945,7 +1945,9 @@ public class DrawPreview {
                     break;
             }
             StringBuilder b = new StringBuilder("Stabilizing");
-            if( status.stabilize_mode != net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.STANDARD )
+            if( status.stabilize_mode == net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.AUTO && status.auto_mode >= 0 )
+                b.append(" (Auto: ").append(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.name(status.auto_mode)).append(")");
+            else if( status.stabilize_mode != net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.STANDARD )
                 b.append(" (").append(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.name(status.stabilize_mode)).append(")");
             b.append(sep).append(tracking);
             if( status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_TRACKED )
@@ -1968,6 +1970,14 @@ public class DrawPreview {
                 b.append(sep).append(status.late_frames).append(" late");
             if( status.correction_used < 0.99f )
                 b.append(sep).append("at edge");
+            // the analysis cut back to keep up, or because the phone is warm
+            boolean warm = status.thermal_status >= net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.THERMAL_MODERATE;
+            if( status.load_level == net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.LEVEL_LIGHT )
+                b.append(sep).append(warm ? "warm: light analysis" : "light analysis");
+            else if( status.load_level == net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.LEVEL_MINIMUM )
+                b.append(sep).append(warm ? "hot: half-rate analysis" : "half-rate analysis");
+            if( status.thermal_status >= net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.THERMAL_SEVERE )
+                warning = true;
             line3 = b.toString();
         }
 
