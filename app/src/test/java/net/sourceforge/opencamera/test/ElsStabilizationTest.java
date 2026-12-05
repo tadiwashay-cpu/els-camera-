@@ -4,6 +4,7 @@ import net.sourceforge.opencamera.cameracontroller.ElsGravity;
 import net.sourceforge.opencamera.cameracontroller.ElsMath;
 import net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator;
 import net.sourceforge.opencamera.cameracontroller.ElsPathSmoother;
+import net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode;
 import net.sourceforge.opencamera.cameracontroller.ElsWarp;
 
 import org.junit.Test;
@@ -207,6 +208,75 @@ public class ElsStabilizationTest {
         assertEquals(0, lost[0]);
         assertTrue("mean error " + err[0], err[0] < 0.02);
         assertTrue("max error " + err[1], err[1] < 0.08);
+    }
+
+    /**
+     * Lock on a point: the estimator follows a tapped point from frame to frame. Runs a gentle
+     * shake and checks the reported position against the truth, for a point on the moving
+     * object (it moves 9 pixels a frame on its own) or for a still point in the background.
+     * @return the largest error in analysis pixels.
+     */
+    private static double runTargetTracking(boolean onObject, double x0, double y0) {
+        int w = 640, h = 360;
+        double f = FOCAL_NORM * w;
+        Scene scene = new Scene(1);
+        Random noise = new Random(2);
+        Random random = new Random(4);
+        ElsMotionEstimator estimator = new ElsMotionEstimator(w, h, FOCAL_NORM);
+        double[] q = ElsMath.identity();
+        double[] world = null; // the background point's direction in the world
+        double max = 0.0;
+        int frames = 16;
+        for(int k = 0; k < frames; k++) {
+            double[] step = ElsMath.fromRotationVector(random.nextGaussian() * 0.3 * DEG, random.nextGaussian() * 0.3 * DEG, random.nextGaussian() * 0.1 * DEG);
+            q = ElsMath.normalize(ElsMath.mul(q, step));
+            double[] m = ElsMath.toMatrix(q); // camera to world
+            double tx, ty;
+            if( onObject ) {
+                // the object is drawn in picture coordinates, its texture moving left
+                tx = x0 - 9.0 * k;
+                ty = y0;
+            }
+            else {
+                if( world == null ) {
+                    double rx = (x0 + 0.5 - 0.5 * w) / f, ry = (y0 + 0.5 - 0.5 * h) / f;
+                    world = new double[]{m[0] * rx + m[1] * ry + m[2], m[3] * rx + m[4] * ry + m[5], m[6] * rx + m[7] * ry + m[8]};
+                }
+                double cx = m[0] * world[0] + m[3] * world[1] + m[6] * world[2];
+                double cy = m[1] * world[0] + m[4] * world[1] + m[7] * world[2];
+                double cz = m[2] * world[0] + m[5] * world[1] + m[8] * world[2];
+                tx = 0.5 * w - 0.5 + f * cx / cz;
+                ty = 0.5 * h - 0.5 + f * cy / cz;
+            }
+            if( k == 0 )
+                estimator.setTarget(7, tx, ty);
+            double[] img = scene.render(q, w, h, FOCAL_NORM, noise, 9.0 * k);
+            ElsMotionEstimator.Result result = estimator.estimate(toBytes(img));
+            assertEquals(ElsMotionEstimator.TARGET_TRACKED, result.targetStatus);
+            assertEquals(7, result.targetId);
+            double err = Math.hypot(result.targetX - tx, result.targetY - ty);
+            max = Math.max(max, err);
+            // the ray points at the reported position
+            double[] ray = result.targetRay;
+            assertEquals(1.0, Math.sqrt(ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]), 1.0e-9);
+        }
+        estimator.clearTarget();
+        ElsMotionEstimator.Result result = estimator.estimate(toBytes(scene.render(q, w, h, FOCAL_NORM, noise, 9.0 * frames)));
+        assertEquals(ElsMotionEstimator.TARGET_NONE, result.targetStatus);
+        System.out.println("target tracking " + (onObject ? "on the moving object" : "on the background")
+                + " from (" + x0 + ", " + y0 + "): max error " + max + " px");
+        return max;
+    }
+
+    @Test
+    public void testTargetTracking() {
+        assertTrue(runTargetTracking(true, 512.0, 180.0) < 0.3);
+        // background points, some on detail and some on plain areas (no detail to follow: the
+        // point must then stay put in the scene rather than wander), away from the moving object
+        double[][] points = {{60, 60}, {105, 80}, {150, 100}, {195, 120}, {240, 140}, {285, 160},
+                {330, 60}, {160, 180}, {80, 300}, {250, 320}, {500, 40}, {600, 300}};
+        for(double[] p : points)
+            assertTrue(runTargetTracking(false, p[0], p[1]) < 0.3);
     }
 
     @Test
@@ -718,5 +788,168 @@ public class ElsStabilizationTest {
                 assertEquals(a[8], a[0] * a[4] - a[1] * a[3], e);
             }
         }
+    }
+
+    // ---- Phase 7: modes and lock on a point ----
+
+    /** A smoother set up for a mode at 30 fps, as ElsRenderer does. */
+    private static ElsPathSmoother smootherFor(ElsStabilizeMode mode, ElsWarp warp) {
+        int lookahead = (int)Math.round(30 * mode.lookaheadSeconds);
+        double[] sigma = new double[3];
+        for(int i = 0; i < 3; i++)
+            sigma[i] = Math.min(lookahead, 30 * mode.sigmaSeconds[i]);
+        return new ElsPathSmoother(warp, lookahead, sigma, 0.12, 0.04);
+    }
+
+    /** Walking: a turn (yaw) plus footsteps bobbing the camera up and down (pitch, 2 Hz) plus
+     *  tremor. Camera to world for each frame.
+     */
+    private static double[][] walkPath(int frames) {
+        double[][] path = new double[frames][];
+        for(int k = 0; k < frames; k++) {
+            double t = k / 30.0;
+            double yaw = 0.3 * DEG * k + 0.15 * DEG * Math.sin(2 * Math.PI * 7.0 * t);
+            double pitch = 1.0 * DEG * Math.sin(2 * Math.PI * 2.0 * t) + 0.15 * DEG * Math.sin(2 * Math.PI * 5.1 * t);
+            path[k] = ElsMath.normalize(ElsMath.mul(ElsMath.fromRotationVector(0, yaw, 0), ElsMath.fromRotationVector(pitch, 0, 0)));
+        }
+        return path;
+    }
+
+    private static final Random TRACK_NOISE = new Random(22);
+
+    /** Runs a path through a smoother; returns the steady orientations (null before output). */
+    private static double[][] runSmoother(ElsPathSmoother smoother, ElsWarp warp, double[][] path, boolean[] fits, double[][] targets) {
+        double[][] steady = new double[path.length][];
+        int lookahead = smoother.getLookahead();
+        int next = 0;
+        for(int k = 0; k < path.length; k++) {
+            smoother.addMotion(k - 1, k, k == 0 ? ElsMath.identity() : trueMotion(path[k - 1], path[k]));
+            if( targets != null && targets[k] != null ) { // a world direction: where the camera sees it
+                double[] ray = ElsMath.apply(ElsMath.toMatrix(ElsMath.conj(path[k])), targets[k]);
+                // tracking isn't exact: about a third of a pixel of noise at 640 wide
+                for(int i = 0; i < 2; i++)
+                    ray[i] += TRACK_NOISE.nextGaussian() * 0.0008;
+                smoother.addTarget(k, 1, ray, 3.0);
+            }
+            while( next <= k - lookahead ) {
+                double[] c = smoother.correction(next);
+                if( fits != null && !warp.fits(c) )
+                    fits[0] = false;
+                steady[next] = ElsMath.mul(path[next], c);
+                next++;
+            }
+        }
+        return steady;
+    }
+
+    /** RMS pitch of the steady camera's view direction over frames [from, to). */
+    private static double rmsPitch(double[][] steady, int from, int to) {
+        double sum = 0.0;
+        int n = 0;
+        for(int k = from; k < to; k++) {
+            if( steady[k] == null )
+                continue;
+            double[] f = ElsMath.apply(ElsMath.toMatrix(steady[k]), new double[]{0, 0, 1});
+            double pitch = Math.atan2(-f[1], Math.hypot(f[0], f[2]));
+            sum += pitch * pitch;
+            n++;
+        }
+        return Math.sqrt(sum / n);
+    }
+
+    @Test
+    public void testWalkModeRemovesFootsteps() {
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, 1.2);
+        double[][] path = walkPath(240);
+        boolean[] fits = {true};
+        double[][] standard = runSmoother(smootherFor(ElsStabilizeMode.get(ElsStabilizeMode.STANDARD), warp), warp, path, fits, null);
+        double[][] walk = runSmoother(smootherFor(ElsStabilizeMode.get(ElsStabilizeMode.WALK), warp), warp, path, fits, null);
+        assertTrue("crop left the frame", fits[0]);
+        double before = rmsPitch(path, 30, 200), afterStandard = rmsPitch(standard, 30, 200), afterWalk = rmsPitch(walk, 30, 200);
+        System.out.println("footstep bob: " + before / DEG + " deg, Standard " + afterStandard / DEG + ", Walk " + afterWalk / DEG);
+        assertTrue("Walk doesn't remove the bob: " + afterWalk / before, afterWalk < 0.2 * before);
+        assertTrue("Walk should beat Standard on footsteps", afterWalk < 0.5 * afterStandard);
+        // and the turn is kept, without lag
+        double meanYawError = 0.0;
+        int n = 0;
+        for(int k = 30; k < 200; k++) {
+            double[] f = ElsMath.apply(ElsMath.toMatrix(walk[k]), new double[]{0, 0, 1});
+            meanYawError += Math.atan2(f[0], f[2]) - 0.3 * DEG * k;
+            n++;
+        }
+        System.out.println("Walk: mean yaw offset from the turn " + meanYawError / n / DEG + " deg");
+        assertTrue(Math.abs(meanYawError / n) < 0.05 * DEG);
+    }
+
+    @Test
+    public void testSuperSteadyStaysInsideFrame() {
+        ElsStabilizeMode mode = ElsStabilizeMode.get(ElsStabilizeMode.SUPER_STEADY);
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, mode.cropZoom);
+        assertTrue("Super Steady's crop must still be at least 1080p wide", 2560 / mode.cropZoom >= 1920);
+        Random random = new Random(21);
+        double[][] path = new double[240][];
+        double[] q = ElsMath.identity();
+        for(int k = 0; k < path.length; k++) {
+            double s = (k > 60 && k < 120) ? 3.0 * DEG : 0.6 * DEG;
+            q = ElsMath.normalize(ElsMath.mul(q, ElsMath.fromRotationVector(random.nextGaussian() * s, random.nextGaussian() * s, random.nextGaussian() * s * 0.5)));
+            path[k] = q;
+        }
+        boolean[] fits = {true};
+        double[][] steady = runSmoother(smootherFor(mode, warp), warp, path, fits, null);
+        assertTrue("crop left the frame", fits[0]);
+        // this shake is violent enough for the margin to limit any mode, so compare with Standard
+        double[][] standard = runSmoother(smootherFor(ElsStabilizeMode.get(ElsStabilizeMode.STANDARD), warp), warp, path, null, null);
+        double before = jitter(path, 10, 220), after = jitter(steady, 10, 220), afterStandard = jitter(standard, 10, 220);
+        System.out.println("Super Steady: jitter " + before / DEG + " -> " + after / DEG + " deg (Standard " + afterStandard / DEG + ")");
+        assertTrue(after < 0.25 * before);
+        assertTrue(after < afterStandard);
+    }
+
+    /** Angle between where the target is held in the steady picture and where it should be. */
+    private static double targetDrift(double[][] steady, double[][] targets, int from, int to) {
+        double[] first = null;
+        double worst = 0.0;
+        for(int k = from; k < to; k++) {
+            double[] v = ElsMath.apply(ElsMath.toMatrix(ElsMath.conj(steady[k])), targets[k]);
+            normalize(v);
+            if( first == null ) {
+                first = v;
+                continue;
+            }
+            double dot = Math.max(-1.0, Math.min(1.0, v[0] * first[0] + v[1] * first[1] + v[2] * first[2]));
+            worst = Math.max(worst, Math.acos(dot));
+        }
+        return worst;
+    }
+
+    @Test
+    public void testLockHoldsAPoint() {
+        ElsStabilizeMode mode = ElsStabilizeMode.get(ElsStabilizeMode.LOCK);
+        ElsWarp warp = new ElsWarp(2560, 1440, FOCAL_NORM, mode.cropZoom);
+        // the camera drifts slowly to the side while shaking; the target stays put in the world
+        double[][] path = panWithTremor(200, 0.03 * DEG, 0.25 * DEG);
+        double[][] targets = new double[path.length][];
+        double[] fixed = {Math.sin(4 * DEG), 0.02, Math.cos(4 * DEG)};
+        for(int k = 20; k < path.length; k++)
+            targets[k] = fixed;
+        boolean[] fits = {true};
+        double[][] steady = runSmoother(smootherFor(mode, warp), warp, path, fits, targets);
+        assertTrue("crop left the frame", fits[0]);
+        double drift = targetDrift(steady, targets, 40, 185);
+        System.out.println("lock, still target: held within " + drift / DEG + " deg");
+        assertTrue("the target wandered: " + drift / DEG, drift < 0.1 * DEG);
+        // without the lock the camera's drift moves it (so the check above means something)
+        double[][] plain = runSmoother(smootherFor(ElsStabilizeMode.get(ElsStabilizeMode.STANDARD), warp), warp, path, null, null);
+        assertTrue(targetDrift(plain, targets, 40, 185) > 2.0 * DEG);
+
+        // a moving target (someone walking past): the camera follows it smoothly
+        for(int k = 20; k < path.length; k++) {
+            double a = 4 * DEG + 0.04 * DEG * (k - 20);
+            targets[k] = new double[]{Math.sin(a), 0.02, Math.cos(a)};
+        }
+        steady = runSmoother(smootherFor(mode, warp), warp, path, fits, targets);
+        drift = targetDrift(steady, targets, 40, 185);
+        System.out.println("lock, moving target: held within " + drift / DEG + " deg");
+        assertTrue("the moving target wandered: " + drift / DEG, drift < 0.15 * DEG);
     }
 }

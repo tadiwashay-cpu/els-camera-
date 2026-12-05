@@ -39,7 +39,36 @@ public class ElsMotionEstimator {
         public int inliers; // of those, points agreeing with the rotation
         public double rmsError; // pixel error of the agreeing points
         public long timeNs;
+        /** Lock on a point: TARGET_NONE, TARGET_TRACKED (found in this frame), or
+         *  TARGET_PREDICTED (not found, so placed where the camera's turn says a still point
+         *  would be).
+         */
+        public int targetStatus = TARGET_NONE;
+        public int targetId = -1;
+        public double targetX, targetY; // in analysis pixels
+        public double[] targetRay; // the target's direction in camera coordinates, unit length
     }
+
+    public static final int TARGET_NONE = 0;
+    public static final int TARGET_TRACKED = 1;
+    public static final int TARGET_PREDICTED = 2;
+    private static final int TARGET_RADIUS = 7; // 15x15 window: a bigger patch, so it holds on to an object
+    private static final double MAX_TARGET_ERROR = 18.0;
+    // Following a point from frame to frame lets small errors add up, so the point slowly
+    // wanders. Each frame the result is also matched against the patch as it looked when the
+    // point was chosen, which doesn't wander; if that match lands within this many pixels it's
+    // used instead.
+    private static final double MAX_REFERENCE_SHIFT = 1.5;
+    // if the first patch hasn't matched for this many frames in a row, the point looks
+    // different now (turned, lit differently): take the current look as the reference
+    private static final int REFERENCE_REFRESH = 8;
+    // Texture needed to trust a match, as the mean squared gradient (grey levels per pixel,
+    // squared) across the patch in a direction. Camera noise alone gives about 1 to 2. In a
+    // direction with less than the lower value (a plain wall, the sky, along an edge) the
+    // match is fitting noise, so the point is taken to stay still in the scene there; above
+    // the higher value the match is used fully.
+    private static final double TEXTURE_LOW = 4.0;
+    private static final double TEXTURE_HIGH = 16.0;
 
     private final int width, height;
     private final double focal; // in analysis pixels
@@ -75,6 +104,14 @@ public class ElsMotionEstimator {
     private final double[] tgx = new double[win * win];
     private final double[] tgy = new double[win * win];
     private final double[] cand = new double[win * win];
+    // lock on a point
+    private final double[] targetTpl, targetGx, targetGy, targetCand;
+    private final double[] refTpl, refGx, refGy; // the target's look when chosen (full resolution)
+    private boolean needReference;
+    private int referenceMisses;
+    private int targetId = -1;
+    private double targetX, targetY; // in the previous frame
+    private volatile double[] targetRequest; // {id, x, y} from another thread, or null
 
     /**
      * @param width     Analysis frame width; at least 64.
@@ -82,6 +119,14 @@ public class ElsMotionEstimator {
      * @param focalNorm Focal length divided by the image width.
      */
     public ElsMotionEstimator(int width, int height, double focalNorm) {
+        int tw = 2 * TARGET_RADIUS + 1;
+        targetTpl = new double[tw * tw];
+        targetGx = new double[tw * tw];
+        targetGy = new double[tw * tw];
+        targetCand = new double[tw * tw];
+        refTpl = new double[tw * tw];
+        refGx = new double[tw * tw];
+        refGy = new double[tw * tw];
         if( width < 64 || height < 64 )
             throw new IllegalArgumentException("analysis frame too small");
         this.width = width;
@@ -118,6 +163,20 @@ public class ElsMotionEstimator {
         prediction = ElsMath.identity();
         lastGood = ElsMath.identity();
         lostRun = 0;
+    }
+
+    /**
+     * Lock on a point: from the next frame, follow the point at (x, y) (analysis pixels, from the
+     * top left) and report it in each Result. Any thread.
+     * @param id Reported with the target, so a new request can be told from an old one.
+     */
+    public void setTarget(int id, double x, double y) {
+        targetRequest = new double[]{id, x, y};
+    }
+
+    /** Stops following a point. Any thread. */
+    public void clearTarget() {
+        targetRequest = new double[]{-1, 0, 0};
     }
 
     /**
@@ -181,6 +240,7 @@ public class ElsMotionEstimator {
                 result.rotation = guessWhenLost();
             count = 0;
         }
+        updateTarget(result);
         // the current frame becomes the previous one
         float[][] t = prev;
         prev = cur;
@@ -212,6 +272,169 @@ public class ElsMotionEstimator {
                 n++;
         }
         return n;
+    }
+
+    /** Lock on a point: follows the target from the previous frame into this one (prev and cur
+     *  are still those frames), or takes up a newly requested target in this frame.
+     */
+    private void updateTarget(Result result) {
+        double[] request = targetRequest;
+        if( request != null ) {
+            targetRequest = null;
+            targetId = (int)request[0];
+            targetX = Math.max(0.0, Math.min(width - 1.0, request[1]));
+            targetY = Math.max(0.0, Math.min(height - 1.0, request[2]));
+            needReference = true;
+            referenceMisses = 0;
+            if( targetId >= 0 )
+                reportTarget(result, TARGET_TRACKED);
+            return;
+        }
+        if( targetId < 0 )
+            return;
+        // where a still point would have moved to with the camera's turn: the starting guess,
+        // and the answer if the patch can't be found
+        double[] guess = new double[2];
+        double[] rotation = result.rotation != null ? result.rotation : ElsMath.identity();
+        if( !project(ElsMath.toMatrix(rotation), targetX, targetY, guess) ) {
+            guess[0] = targetX;
+            guess[1] = targetY;
+        }
+        int status = TARGET_PREDICTED;
+        boolean inside = targetX >= 0.0 && targetY >= 0.0 && targetX <= width - 1 && targetY <= height - 1;
+        if( havePrev && inside ) {
+            if( needReference ) {
+                // the frame the point was chosen in is now prev, with its gradients
+                window(prev[0], width, height, targetX, targetY, TARGET_RADIUS, refTpl);
+                window(prevGx[0], width, height, targetX, targetY, TARGET_RADIUS, refGx);
+                window(prevGy[0], width, height, targetX, targetY, TARGET_RADIUS, refGy);
+                needReference = false;
+            }
+            double[] out = new double[2];
+            double error = trackPoint(targetX, targetY, guess[0], guess[1], TARGET_RADIUS, targetTpl, targetGx, targetGy, targetCand, out);
+            if( error >= 0.0 && error <= MAX_TARGET_ERROR ) {
+                // targetGx and targetGy hold the full resolution gradients of the patch
+                gateByTexture(targetGx, targetGy, guess, out);
+                guess = out;
+                status = TARGET_TRACKED;
+                double[] fixed = new double[2];
+                double refError = matchReference(out[0], out[1], fixed);
+                if( refError >= 0.0 && refError <= MAX_TARGET_ERROR
+                        && Math.hypot(fixed[0] - out[0], fixed[1] - out[1]) <= MAX_REFERENCE_SHIFT ) {
+                    gateByTexture(refGx, refGy, out, fixed);
+                    guess = fixed;
+                    referenceMisses = 0;
+                }
+                else if( ++referenceMisses >= REFERENCE_REFRESH ) {
+                    // can't take the current look yet (cur's gradients come after the swap)
+                    needReference = true;
+                    referenceMisses = 0;
+                }
+            }
+        }
+        targetX = guess[0];
+        targetY = guess[1];
+        reportTarget(result, status);
+    }
+
+    /** Keeps a match only in the directions in which the patch has enough texture to show
+     *  where it went: in the others, the point stays at base. Changes match in place.
+     */
+    private static void gateByTexture(double[] gx, double[] gy, double[] base, double[] match) {
+        int n = gx.length;
+        double a = 0.0, b = 0.0, c = 0.0;
+        for(int k = 0; k < n; k++) {
+            a += gx[k] * gx[k];
+            b += gx[k] * gy[k];
+            c += gy[k] * gy[k];
+        }
+        a /= n;
+        b /= n;
+        c /= n;
+        // eigenvectors of the 2x2 structure tensor [a b; b c]
+        double mean = 0.5 * (a + c), root = Math.sqrt(0.25 * (a - c) * (a - c) + b * b);
+        double e1 = mean + root, e2 = mean - root;
+        double v1x, v1y;
+        if( Math.abs(b) > 1.0e-12 ) {
+            v1x = e1 - c;
+            v1y = b;
+            double len = Math.hypot(v1x, v1y);
+            v1x /= len;
+            v1y /= len;
+        }
+        else if( a >= c ) {
+            v1x = 1.0;
+            v1y = 0.0;
+        }
+        else {
+            v1x = 0.0;
+            v1y = 1.0;
+        }
+        double v2x = -v1y, v2y = v1x;
+        double dx = match[0] - base[0], dy = match[1] - base[1];
+        double d1 = (dx * v1x + dy * v1y) * textureWeight(e1);
+        double d2 = (dx * v2x + dy * v2y) * textureWeight(e2);
+        match[0] = base[0] + d1 * v1x + d2 * v2x;
+        match[1] = base[1] + d1 * v1y + d2 * v2y;
+    }
+
+    private static double textureWeight(double meanSquaredGradient) {
+        double t = (meanSquaredGradient - TEXTURE_LOW) / (TEXTURE_HIGH - TEXTURE_LOW);
+        return t <= 0.0 ? 0.0 : (t >= 1.0 ? 1.0 : t * t * (3.0 - 2.0 * t));
+    }
+
+    /** Lucas-Kanade at full resolution between the target's first look (refTpl) and the
+     *  current frame, starting from (x, y). Returns the mean absolute difference at the
+     *  answer, or -1 if it failed.
+     */
+    private double matchReference(double x, double y, double[] out) {
+        int r = TARGET_RADIUS;
+        int n = (2 * r + 1) * (2 * r + 1);
+        double a = 0.0, b = 0.0, c = 0.0;
+        for(int k = 0; k < n; k++) {
+            a += refGx[k] * refGx[k];
+            b += refGx[k] * refGy[k];
+            c += refGy[k] * refGy[k];
+        }
+        double det = a * c - b * b;
+        if( det < 1.0e-6 )
+            return -1.0;
+        double vx = 0.0, vy = 0.0;
+        for(int it = 0; it < MAX_ITERATIONS; it++) {
+            double nx = x + vx, ny = y + vy;
+            if( nx < 0.0 || ny < 0.0 || nx > width - 1 || ny > height - 1 )
+                return -1.0;
+            window(cur[0], width, height, nx, ny, r, targetCand);
+            double bx = 0.0, by = 0.0;
+            for(int k = 0; k < n; k++) {
+                double diff = refTpl[k] - targetCand[k];
+                bx += diff * refGx[k];
+                by += diff * refGy[k];
+            }
+            double dx = (c * bx - b * by) / det;
+            double dy = (a * by - b * bx) / det;
+            vx += dx;
+            vy += dy;
+            if( vx * vx + vy * vy > 4.0 * MAX_REFERENCE_SHIFT * MAX_REFERENCE_SHIFT )
+                return -1.0; // heading off: it isn't nearby
+            if( dx * dx + dy * dy < 1.0e-4 )
+                break;
+        }
+        window(cur[0], width, height, x + vx, y + vy, r, targetCand);
+        double sum = 0.0;
+        for(int k = 0; k < n; k++)
+            sum += Math.abs(refTpl[k] - targetCand[k]);
+        out[0] = x + vx;
+        out[1] = y + vy;
+        return sum / n;
+    }
+
+    private void reportTarget(Result result, int status) {
+        result.targetStatus = status;
+        result.targetId = targetId;
+        result.targetX = targetX;
+        result.targetY = targetY;
+        result.targetRay = ray(targetX, targetY);
     }
 
     private void buildPyramid(byte[] luma) {
@@ -257,8 +480,7 @@ public class ElsMotionEstimator {
     }
 
     /** Copies the (2r+1)^2 window centred on (x, y) out of img with bilinear interpolation. */
-    private void window(float[] img, int w, int h, double x, double y, double[] out) {
-        int r = WINDOW_RADIUS;
+    private static void window(float[] img, int w, int h, double x, double y, int r, double[] out) {
         double fx0 = Math.floor(x), fy0 = Math.floor(y);
         int ix = (int)fx0, iy = (int)fy0;
         double ax = x - fx0, ay = y - fy0;
@@ -304,82 +526,92 @@ public class ElsMotionEstimator {
     private void track(double[] predicted) {
         double[] m = ElsMath.toMatrix(predicted);
         double[] guess = new double[2];
-        int n = win * win;
+        double[] out = new double[2];
         for(int i = 0; i < count; i++) {
             ok[i] = false;
             if( !project(m, px[i], py[i], guess) )
                 continue;
-            double scale = 1.0 / (1 << (LEVELS - 1));
-            double gx = (guess[0] - px[i]) * scale; // displacement carried between levels
-            double gy = (guess[1] - py[i]) * scale;
-            boolean failed = false;
-            double error = 0.0;
-            for(int l = LEVELS - 1; l >= 0 && !failed; l--) {
-                double s = 1.0 / (1 << l);
-                int w = levelWidth[l], h = levelHeight[l];
-                double x = px[i] * s, y = py[i] * s;
-                window(prev[l], w, h, x, y, tpl);
-                window(prevGx[l], w, h, x, y, tgx);
-                window(prevGy[l], w, h, x, y, tgy);
-                double a = 0.0, b = 0.0, c = 0.0;
-                for(int k = 0; k < n; k++) {
-                    a += tgx[k] * tgx[k];
-                    b += tgx[k] * tgy[k];
-                    c += tgy[k] * tgy[k];
-                }
-                double det = a * c - b * b;
-                double minEig = 0.5 * (a + c) - Math.sqrt(0.25 * (a - c) * (a - c) + b * b);
-                if( det < 1.0e-6 || minEig < 1.0e-3 * n ) {
-                    failed = true;
-                    break;
-                }
-                double vx = 0.0, vy = 0.0;
-                for(int it = 0; it < MAX_ITERATIONS; it++) {
-                    double nx = x + gx + vx, ny = y + gy + vy;
-                    if( nx < -WINDOW_RADIUS || ny < -WINDOW_RADIUS || nx > w + WINDOW_RADIUS || ny > h + WINDOW_RADIUS ) {
-                        failed = true;
-                        break;
-                    }
-                    window(cur[l], w, h, nx, ny, cand);
-                    double bx = 0.0, by = 0.0;
-                    for(int k = 0; k < n; k++) {
-                        double diff = tpl[k] - cand[k];
-                        bx += diff * tgx[k];
-                        by += diff * tgy[k];
-                    }
-                    double dx = (c * bx - b * by) / det;
-                    double dy = (a * by - b * bx) / det;
-                    vx += dx;
-                    vy += dy;
-                    if( dx * dx + dy * dy < 1.0e-4 )
-                        break;
-                }
-                if( failed )
-                    break;
-                if( l > 0 ) {
-                    gx = 2.0 * (gx + vx);
-                    gy = 2.0 * (gy + vy);
-                }
-                else {
-                    gx += vx;
-                    gy += vy;
-                    // how well the patches match where we ended up
-                    window(cur[0], w, h, x + gx, y + gy, cand);
-                    double sum = 0.0;
-                    for(int k = 0; k < n; k++)
-                        sum += Math.abs(tpl[k] - cand[k]);
-                    error = sum / n;
-                }
-            }
-            if( failed || error > MAX_TRACK_ERROR )
+            double error = trackPoint(px[i], py[i], guess[0], guess[1], WINDOW_RADIUS, tpl, tgx, tgy, cand, out);
+            if( error < 0.0 || error > MAX_TRACK_ERROR )
                 continue;
-            double nx = px[i] + gx, ny = py[i] + gy;
+            double nx = out[0], ny = out[1];
             if( nx < 1.0 || ny < 1.0 || nx > width - 2 || ny > height - 2 )
                 continue;
             qx[i] = nx;
             qy[i] = ny;
             ok[i] = true;
         }
+    }
+
+    /**
+     * Pyramidal Lucas-Kanade: finds where the patch round (x, y) in prev is in cur, starting the
+     * search at (guessX, guessY).
+     * @param r   Window radius; the work arrays must hold (2r+1)^2 values.
+     * @param out Receives the position in cur.
+     * @return The mean grey level difference between the patches where it ended up, or -1 if
+     *         tracking failed (no texture, or it ran off the frame).
+     */
+    private double trackPoint(double x0, double y0, double guessX, double guessY, int r,
+                              double[] tpl, double[] tgx, double[] tgy, double[] cand, double[] out) {
+        int n = (2 * r + 1) * (2 * r + 1);
+        double scale = 1.0 / (1 << (LEVELS - 1));
+        double gx = (guessX - x0) * scale; // displacement carried between levels
+        double gy = (guessY - y0) * scale;
+        double error = -1.0;
+        for(int l = LEVELS - 1; l >= 0; l--) {
+            double s = 1.0 / (1 << l);
+            int w = levelWidth[l], h = levelHeight[l];
+            double x = x0 * s, y = y0 * s;
+            window(prev[l], w, h, x, y, r, tpl);
+            window(prevGx[l], w, h, x, y, r, tgx);
+            window(prevGy[l], w, h, x, y, r, tgy);
+            double a = 0.0, b = 0.0, c = 0.0;
+            for(int k = 0; k < n; k++) {
+                a += tgx[k] * tgx[k];
+                b += tgx[k] * tgy[k];
+                c += tgy[k] * tgy[k];
+            }
+            double det = a * c - b * b;
+            double minEig = 0.5 * (a + c) - Math.sqrt(0.25 * (a - c) * (a - c) + b * b);
+            if( det < 1.0e-6 || minEig < 1.0e-3 * n )
+                return -1.0;
+            double vx = 0.0, vy = 0.0;
+            for(int it = 0; it < MAX_ITERATIONS; it++) {
+                double nx = x + gx + vx, ny = y + gy + vy;
+                if( nx < -r || ny < -r || nx > w + r || ny > h + r )
+                    return -1.0;
+                window(cur[l], w, h, nx, ny, r, cand);
+                double bx = 0.0, by = 0.0;
+                for(int k = 0; k < n; k++) {
+                    double diff = tpl[k] - cand[k];
+                    bx += diff * tgx[k];
+                    by += diff * tgy[k];
+                }
+                double dx = (c * bx - b * by) / det;
+                double dy = (a * by - b * bx) / det;
+                vx += dx;
+                vy += dy;
+                if( dx * dx + dy * dy < 1.0e-4 )
+                    break;
+            }
+            if( l > 0 ) {
+                gx = 2.0 * (gx + vx);
+                gy = 2.0 * (gy + vy);
+            }
+            else {
+                gx += vx;
+                gy += vy;
+                // how well the patches match where we ended up
+                window(cur[0], w, h, x + gx, y + gy, r, cand);
+                double sum = 0.0;
+                for(int k = 0; k < n; k++)
+                    sum += Math.abs(tpl[k] - cand[k]);
+                error = sum / n;
+            }
+        }
+        out[0] = x0 + gx;
+        out[1] = y0 + gy;
+        return error;
     }
 
     private static class Fit {

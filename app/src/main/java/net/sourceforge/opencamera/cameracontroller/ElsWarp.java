@@ -81,6 +81,16 @@ public class ElsWarp {
         return readoutFraction;
     }
 
+    /** Half the recorded view's width, as the tangent of the angle from its centre. */
+    public double viewTanX() {
+        return 0.5 * cropWidth / focal;
+    }
+
+    /** Half the recorded view's height, as the tangent of the angle from its centre. */
+    public double viewTanY() {
+        return 0.5 * cropHeight / focal;
+    }
+
     /**
      * Where the output pixel at (u, v) comes from, allowing for the rolling shutter.
      * @param rotation The frame's correction, a quaternion (virtual rays to real rays at the
