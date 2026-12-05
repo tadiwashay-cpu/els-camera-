@@ -45,6 +45,8 @@ import android.util.Log;
  *  Access Framework.
  */
 public class StorageUtils {
+    /** ELS: the folder (under DCIM) photos and videos go to unless the user picks another. */
+    public static final String DEFAULT_SAVE_FOLDER = "ELSCamera";
     private static final String TAG = "StorageUtils";
 
     static final int MEDIA_TYPE_IMAGE = 1;
@@ -378,7 +380,7 @@ public class StorageUtils {
     // only valid if !isUsingSAF()
     String getSaveLocation() {
         SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context);
-        return sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, "OpenCamera");
+        return sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, DEFAULT_SAVE_FOLDER);
     }
 
     // only valid if isUsingSAF()

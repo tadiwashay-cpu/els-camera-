@@ -499,6 +499,37 @@
         <item>150</item>
         <item>200</item>
     </string-array>
+    <!-- ELS: a picture for each photo mode in the quick menu (matched by the short mode names) -->
+    <string-array name="els_photo_mode_values" translatable="false">
+        <item>@string/photo_mode_standard</item>
+        <item>@string/photo_mode_dro</item>
+        <item>@string/photo_mode_hdr</item>
+        <item>@string/photo_mode_expo_bracketing</item>
+        <item>@string/photo_mode_focus_bracketing</item>
+        <item>@string/photo_mode_fast_burst</item>
+        <item>@string/photo_mode_noise_reduction</item>
+        <item>@string/photo_mode_panorama</item>
+        <item>@string/photo_mode_x_auto</item>
+        <item>@string/photo_mode_x_hdr</item>
+        <item>@string/photo_mode_x_night</item>
+        <item>@string/photo_mode_x_bokeh</item>
+        <item>@string/photo_mode_x_beauty</item>
+    </string-array>
+    <array name="els_photo_mode_icons">
+        <item>@drawable/ic_photo_camera_white_48dp</item>
+        <item>@drawable/dro_icon</item>
+        <item>@drawable/ic_hdr_on_white_48dp</item>
+        <item>@drawable/expo_icon</item>
+        <item>@drawable/els_mode_focus_bracketing</item>
+        <item>@drawable/ic_burst_mode_white_48dp</item>
+        <item>@drawable/nr_icon</item>
+        <item>@drawable/baseline_panorama_horizontal_white_48</item>
+        <item>@drawable/els_mode_x_auto</item>
+        <item>@drawable/els_mode_x_hdr</item>
+        <item>@drawable/baseline_bedtime_white_48</item>
+        <item>@drawable/baseline_portrait_white_48</item>
+        <item>@drawable/baseline_face_retouching_natural_white_48</item>
+    </array>
     <array name="flash_icons">
         <item>@drawable/flash_off</item>
         <item>@drawable/flash_auto</item>

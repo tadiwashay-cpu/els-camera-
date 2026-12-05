@@ -340,20 +340,11 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
         }*/
 
         {
+            // ELS: no online help entry (the help website is the original app's)
             final Preference pref = findPreference("preference_online_help");
-            pref.setOnPreferenceClickListener(new OnPreferenceClickListener() {
-                @Override
-                public boolean onPreferenceClick(Preference arg0) {
-                    if( pref.getKey().equals("preference_online_help") ) {
-                        if( MyDebug.LOG )
-                            Log.d(TAG, "user clicked online help");
-                        MainActivity main_activity = (MainActivity)MyPreferenceFragment.this.getActivity();
-                        main_activity.launchOnlineHelp();
-                        return false;
-                    }
-                    return false;
-                }
-            });
+            PreferenceGroup pg = (PreferenceGroup)this.findPreference("preference_category_online");
+            if( pref != null && pg != null )
+                pg.removePreference(pref);
         }
 
         {
@@ -407,10 +398,11 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
                         catch(NameNotFoundException e) {
                             MyDebug.logStackTrace(TAG, "NameNotFoundException exception trying to get version number", e);
                         }
-                        about_string.append("Open Camera v");
+                        about_string.append("ELS Camera v");
                         about_string.append(version);
                         about_string.append("\nCode: ");
                         about_string.append(version_code);
+                        about_string.append("\nBased on Open Camera by Mark Harman (GPL v3 or later)");
                         about_string.append("\nPackage: ");
                         about_string.append(MyPreferenceFragment.this.getActivity().getPackageName());
                         about_string.append("\nAndroid API version: ");
@@ -691,7 +683,7 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
 
                         about_string.append("\nUsing SAF?: ");
                         about_string.append(sharedPreferences.getBoolean(PreferenceKeys.UsingSAFPreferenceKey, false));
-                        String save_location = sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, "OpenCamera");
+                        String save_location = sharedPreferences.getString(PreferenceKeys.SaveLocationPreferenceKey, StorageUtils.DEFAULT_SAVE_FOLDER);
                         about_string.append("\nSave Location: ");
                         about_string.append(save_location);
                         String save_location_saf = sharedPreferences.getString(PreferenceKeys.SaveLocationSAFPreferenceKey, "");
@@ -727,7 +719,7 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
                                 if( MyDebug.LOG )
                                     Log.d(TAG, "user clicked copy to clipboard");
                                 ClipboardManager clipboard = (ClipboardManager) getActivity().getSystemService(Activity.CLIPBOARD_SERVICE);
-                                ClipData clip = ClipData.newPlainText("OpenCamera About", about_string);
+                                ClipData clip = ClipData.newPlainText("ELS Camera About", about_string);
                                 clipboard.setPrimaryClip(clip);
                             }
                         });
@@ -839,15 +831,6 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
         //alertDialog.setMessage(R.string.preference_privacy_policy_text);
 
         alertDialog.setPositiveButton(android.R.string.ok, null);
-        alertDialog.setNegativeButton(R.string.preference_privacy_policy_online, new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                if( MyDebug.LOG )
-                    Log.d(TAG, "online privacy policy");
-                MainActivity main_activity = (MainActivity)MyPreferenceFragment.this.getActivity();
-                main_activity.launchOnlinePrivacyPolicy();
-            }
-        });
         final AlertDialog alert = alertDialog.create();
         // AlertDialog.Builder.setOnDismissListener() requires API level 17, so do it this way instead
         alert.setOnDismissListener(new DialogInterface.OnDismissListener() {

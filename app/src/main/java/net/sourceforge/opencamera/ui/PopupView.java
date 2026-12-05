@@ -21,6 +21,7 @@ import android.content.SharedPreferences;
 import android.content.res.TypedArray;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.hardware.camera2.CameraExtensionCharacteristics;
 import android.os.Handler;
@@ -53,6 +54,7 @@ import androidx.appcompat.widget.SwitchCompat;
 public class PopupView extends LinearLayout {
     private static final String TAG = "PopupView";
     public static final float ALPHA_BUTTON_SELECTED = 1.0f;
+    public static final int ELS_ACCENT = 0xFFFFC83D; // ELS gold, as R.color.els_accent
     public static final float ALPHA_BUTTON = 0.54f; // 0.36f tends to be hard to see in bright light
 
     private static final float button_text_size_dip = 12.0f;
@@ -275,7 +277,7 @@ public class PopupView extends LinearLayout {
                     if( MyDebug.LOG )
                         Log.d(TAG, "PopupView time 6: " + (System.nanoTime() - debug_time));
 
-                    addButtonOptionsToPopup(photo_modes, -1, -1, "", current_mode, 4, "TEST_PHOTO_MODE", new ButtonOptionsPopupListener() {
+                    addButtonOptionsToPopup(photo_modes, R.array.els_photo_mode_icons, R.array.els_photo_mode_values, "", current_mode, 4, "TEST_PHOTO_MODE", new ButtonOptionsPopupListener() {
                         @Override
                         public void onClick(String option) {
                             if( MyDebug.LOG )
@@ -1554,6 +1556,16 @@ public class PopupView extends LinearLayout {
 
     static void setButtonSelected(View view, boolean selected) {
         view.setAlpha(selected ? ALPHA_BUTTON_SELECTED : ALPHA_BUTTON);
+        // ELS: the chosen option is shown in the ELS gold
+        if( view instanceof ImageButton ) {
+            if( selected )
+                ((ImageButton)view).setColorFilter(ELS_ACCENT, PorterDuff.Mode.SRC_IN);
+            else
+                ((ImageButton)view).clearColorFilter();
+        }
+        else if( view instanceof TextView ) {
+            ((TextView)view).setTextColor(selected ? ELS_ACCENT : Color.WHITE);
+        }
     }
 
     private void addTitleToPopup(final String title) {

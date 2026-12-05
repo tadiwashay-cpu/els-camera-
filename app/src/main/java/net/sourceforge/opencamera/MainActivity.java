@@ -553,14 +553,6 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
                 alertDialog.setTitle(R.string.app_name);
                 alertDialog.setMessage(R.string.intro_text);
                 alertDialog.setPositiveButton(android.R.string.ok, null);
-                alertDialog.setNegativeButton(R.string.preference_online_help, new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if( MyDebug.LOG )
-                            Log.d(TAG, "online help");
-                        launchOnlineHelp();
-                    }
-                });
                 alertDialog.show();
             }
 
@@ -662,7 +654,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         // create notification channel - only needed on Android 8+
         // update: notifications now removed due to needing permissions on Android 13+
         /*if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ) {
-            CharSequence name = "Open Camera Image Saving";
+            CharSequence name = "ELS Camera Image Saving";
             String description = "Notification channel for processing and saving images in the background";
             int importance = NotificationManager.IMPORTANCE_LOW;
             NotificationChannel channel = new NotificationChannel(CHANNEL_ID, name, importance);

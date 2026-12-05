@@ -148,6 +148,28 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   change of smoothing adds no jolt. The governor steps up on heat and on slow analysis, eases
   back after cooling, and doesn't oscillate at half rate. The lighter analysis stays accurate.
 
+## New look (Dec 2026)
+
+- The app is now **ELS Camera**, with app id `com.els.camera`. It installs as a new app next to
+  the old build, so uninstall the old one by hand. Settings start fresh, and photos and videos
+  now go to DCIM/ELSCamera.
+- The launcher icon is made from the ELS logo (`design/logo/els_logo.png`). It's an adaptive
+  icon with a themed (monochrome) layer, plus a legacy icon for older Android versions.
+- There is a new picture for every button. The pictures are drawn in
+  `design/icons/make_icons.py` and rendered to PNG at each screen density. Run the script
+  again after changing them; `design/icons/contact_sheet.png` shows them all.
+  - White means off, ELS gold (#FFC83D) means on.
+  - The shutter is a white ring and disc; record is a red disc.
+  - On-screen buttons sit on a round shaded background.
+- The quick menu shows the photo modes as pictures (the toast names the mode), and the chosen
+  option is shown in gold.
+- "Open Camera" is gone from the app's name, settings text, dialogs and translations. The
+  online help and online privacy links pointed at the original app's website, so they're gone.
+  The privacy policy text is ELS's own.
+- **Kept on purpose:** Settings > Open Source licences > "Based on Open Camera". It credits
+  Mark Harman and the GPL v3. The GPL requires this notice, so it must stay. The Java package
+  names inside the code are also unchanged; users never see them.
+
 ## Redmi 12C findings (capability report, Dec 2026)
 
 - No gyroscope. Accelerometer up to 200 Hz, plus virtual rotation vector sensors derived from it.
@@ -167,7 +189,8 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   (for example local tone mapping, highlight roll-off, adaptation to brightness changes) and
   add a version of it to the ELS pipeline. Research done (Dec 2026, iPhone pipeline vs Redmi
   12C); the plan is Phase 9 below.
-- Simplify the UI: hide Open Camera options that ELS doesn't need.
+- Simplify the UI: hide options that ELS doesn't need. (The new look is done, see below;
+  trimming the settings list is still to do.)
 
 ## Phase 9 plan: light and colour engine (last phase)
 

@@ -93,8 +93,8 @@ public class MainUI {
     private boolean mSelectingLines = false;
     private int mExposureLine = 0;
     private boolean mSelectingExposureUIElement = false;
-    private final int highlightColor = Color.rgb(183, 28, 28); // Red 900
-    private final int highlightColorExposureUIElement = Color.rgb(244, 67, 54); // Red 500
+    private final int highlightColor = Color.rgb(140, 100, 10); // ELS: dark gold
+    private final int highlightColorExposureUIElement = Color.rgb(255, 200, 61); // ELS gold
 
     // for testing:
     private final Map<String, View> test_ui_buttons = new Hashtable<>();
