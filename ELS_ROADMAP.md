@@ -15,6 +15,7 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 6 | Rolling-shutter mesh warp and horizon lock | Done, needs testing on the 12C |
 | 7 | Walk, Pan and Super Steady modes | |
 | 8 | Polish: thermal tuning, post-record pass, Auto mode | |
+| 9 | Light and colour engine: low-cost iPhone-style processing (plan below) | Last phase |
 
 ## Phase 4 notes
 
@@ -103,5 +104,42 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
 
 - Lighting: research how professional cameras and the human eye handle light in software
   (for example local tone mapping, highlight roll-off, adaptation to brightness changes) and
-  add a version of it to the ELS pipeline.
+  add a version of it to the ELS pipeline. Research done (Dec 2026, iPhone pipeline vs Redmi
+  12C); the plan is Phase 9 below.
 - Simplify the UI: hide Open Camera options that ELS doesn't need.
+
+## Phase 9 plan: light and colour engine (last phase)
+
+Goal: the iPhone look's main ingredients at a cost the Helio G85 can afford in real time.
+Apple's own software can't run here (it lives in Apple's ISP and Neural Engine), and a static
+LUT can't do it either: a LUT does the same thing to every pixel, so it can't treat faces
+differently from walls or bring back clipped highlights. ELS can do better than a LUT because it
+already has what most of these stages need:
+- a 640x360 grey copy of every frame on the CPU;
+- the camera's rotation between frames;
+- several frames stored on the GPU (the lookahead);
+- a single GPU pass where the colour look already runs.
+
+| iPhone stage | Cheap ELS version | Built on | Rough cost |
+|---|---|---|---|
+| Multi-frame noise reduction (Deep Fusion, video temporal NR) | Average each frame with the frames before and after it, aligned using the known rotation. Reject pixels that differ, so moving objects don't ghost. The camera's own NR can then be turned down, so it smears less detail | Stored frames + rotations (already there, and the frames after are free thanks to the lookahead) | 2-4 texture reads per pixel |
+| Local tone mapping / Gain Table Maps | A small brightness grid built from the grey copy, 16x9 cells x 8 brightness levels. Arranging the cells by brightness as well as position stops halos at edges. The shader looks up each pixel's local brightness and applies a gain: lifts shadowed faces and ground, holds bright skies | The grey copy (CPU, under 1 ms) | 1 extra texture read |
+| Per-frame video tone mapping + eye-like adaptation | Tone curve from each frame's histogram, eased over time like the eye adapts: fast toward darker, slower toward brighter (about 0.3-2 s) | The grey copy | 256-entry curve |
+| Highlight roll-off | A soft shoulder instead of a hard clip, with highlights losing saturation as they near white. Plus: lean the exposure slightly darker in contrasty scenes, as a clipped highlight can't be brought back | Shader maths, exposure compensation | Negligible |
+| Semantic rendering (skin, sky, foliage) | No neural network: soft masks from hue, brightness and position (skin hues; blue and bright toward the top; greens). Keep skin out of saturation and contrast boosts and warm it slightly; deepen skies a little. Kept gentle, so wood or sand mistaken for skin doesn't look wrong | Shader maths + the brightness grid | A few multiply-adds |
+| 10-bit / Dolby Vision | Not possible: the 12C's encoder is 8-bit (and HEVC can't do 1440p). Instead, dither before the 8-bit output so grading doesn't band skies | Shader | Negligible |
+| Photographic Styles | The existing look settings (warmth, tint, contrast, tone), applied with skin kept protected | Existing look | None |
+| EDR exposure fusion (HDR video) | Experimental only: alternate short and long exposures per frame and merge pairs. This halves the frame rate unless the sensor gives 60 fps at the capture size, and risks ghosting | Camera2 repeating burst (FULL level) | Large; try last |
+
+Order and rules:
+1. Highlight roll-off, dithering and the adaptive tone curve first (cheap, biggest win for
+   "flat" footage).
+2. Then local tone mapping (the brightness grid), then skin/sky protection.
+3. Then temporal noise reduction, measuring GPU time on the 12C (HUD frame ms).
+4. Every stage has its own setting and is measured on the phone. Phase 8's thermal control turns
+   the most expensive ones off first if the phone gets hot or frame time goes past the frame
+   interval.
+5. Optional later: a ColorChecker calibration (film a 24-patch chart, fit a 3x3 colour matrix,
+   not a full 3D LUT, which over-fits on 24 patches) to neutralise the sensor's colour before the
+   look.
+
