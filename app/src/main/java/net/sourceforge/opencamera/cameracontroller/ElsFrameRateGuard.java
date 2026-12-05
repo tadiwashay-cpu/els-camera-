@@ -1,0 +1,84 @@
+package net.sourceforge.opencamera.cameracontroller;
+
+/** ELS: keeps the recording at the camera's frame rate on a slow phone.
+ *
+ *  It compares the frames the camera delivers with the frames ELS manages to process. (The
+ *  timestamps of recorded frames alone can't tell: when every frame takes too long, the gaps are
+ *  all the same and look like a lower frame rate rather than dropped frames.) Comparing the two
+ *  counts also isn't fooled when the camera itself slows down in low light.
+ *
+ *  If, over about a second, fewer than 90% of the camera's frames are processed for
+ *  SLOW_SECONDS, the work is stepped down:
+ *  - LEVEL_LIGHTER: the de-sharpen filter's extra texture reads are skipped, and only every other
+ *    frame is analysed for stabilization.
+ *  - LEVEL_LIGHTEST: as above, and the capture size is too big for this phone: later recordings
+ *    capture at the recording size (as the Performance capture setting does).
+ *  It never steps back up during a recording, so it doesn't flip between dropping and not.
+ *
+ *  Plain Java so it can be unit tested on a PC. Call from one thread.
+ */
+public class ElsFrameRateGuard {
+    public static final int LEVEL_NORMAL = 0;
+    public static final int LEVEL_LIGHTER = 1;
+    public static final int LEVEL_LIGHTEST = 2;
+
+    static final double KEEP_UP_SHARE = 0.9;
+    static final double SLOW_SECONDS = 1.5;
+    private static final double WINDOW_SECONDS = 1.0;
+    private static final double SETTLE_SECONDS = 1.0; // ignore the start of the recording
+
+    private int level = LEVEL_NORMAL;
+    private double startTime = -1.0;
+    private double windowStart = -1.0;
+    private long windowCamera, windowProcessed;
+    private double slowFor = 0.0;
+
+    /**
+     * @param cameraFrames    Frames the camera has delivered so far.
+     * @param processedFrames Frames processed (stored or recorded) so far.
+     * @param nowSeconds      The time now, in seconds (any origin).
+     * @return The level to work at now.
+     */
+    public int update(long cameraFrames, long processedFrames, double nowSeconds) {
+        if( startTime < 0.0 ) {
+            startTime = nowSeconds;
+            windowStart = nowSeconds;
+            windowCamera = cameraFrames;
+            windowProcessed = processedFrames;
+            return level;
+        }
+        if( cameraFrames < windowCamera || processedFrames < windowProcessed ) {
+            // a counter was restarted (stabilization switched on): start a new window
+            windowStart = nowSeconds;
+            windowCamera = cameraFrames;
+            windowProcessed = processedFrames;
+            return level;
+        }
+        double span = nowSeconds - windowStart;
+        if( span < WINDOW_SECONDS )
+            return level;
+        long camera = cameraFrames - windowCamera;
+        long processed = processedFrames - windowProcessed;
+        windowStart = nowSeconds;
+        windowCamera = cameraFrames;
+        windowProcessed = processedFrames;
+        if( nowSeconds - startTime < SETTLE_SECONDS + WINDOW_SECONDS || camera <= 0 )
+            return level;
+        boolean slow = processed < KEEP_UP_SHARE * camera;
+        if( slow ) {
+            slowFor += span;
+            if( slowFor >= SLOW_SECONDS && level < LEVEL_LIGHTEST ) {
+                level++;
+                slowFor = 0.0; // give the new level time to show its effect
+            }
+        }
+        else {
+            slowFor = 0.0;
+        }
+        return level;
+    }
+
+    public int getLevel() {
+        return level;
+    }
+}

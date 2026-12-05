@@ -21,4 +21,4 @@ jobs:
           name: els-camera-apk
           path: "**/build/outputs/apk/debug/*.apk"
       # ELS: the stabilizer's maths, checked on synthetic shaky footage with known motion
-      - run: ./gradlew testDebugUnitTest --tests 'net.sourceforge.opencamera.test.ElsStabilizationTest' --tests 'net.sourceforge.opencamera.test.ElsToneTest'
+      - run: ./gradlew testDebugUnitTest --tests 'net.sourceforge.opencamera.test.ElsStabilizationTest' --tests 'net.sourceforge.opencamera.test.ElsToneTest' --tests 'net.sourceforge.opencamera.test.ElsFrameRateGuardTest'

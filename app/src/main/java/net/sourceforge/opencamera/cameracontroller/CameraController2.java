@@ -283,6 +283,8 @@ public class CameraController2 extends CameraController {
     // ELS: frame rate and dropped frames of the camera's own results, for the HUD when there is no GPU stage
     private final ElsFrameMeter els_camera_meter = new ElsFrameMeter();
     private static final int ELS_MAX_CAPTURE_WIDTH = 2560;
+    /** Capture sizes with this many pixels or more were too slow for the phone (see ElsFrameRateGuard). */
+    private static final String ELS_SLOW_CAPTURE_PREF = "els_slow_capture_pixels";
     private static final float ELS_MAX_CAPTURE_SCALE = 1.5f;
     // ELS: {requested, reported} edge (sharpening) mode from the latest capture result that had
     // both, or null if none yet; lets us tell whether the camera honours EDGE_MODE_OFF
@@ -1474,6 +1476,13 @@ public class CameraController2 extends CameraController {
         }
         stopElsThermalListener();
         if( renderer != null ) {
+            if( renderer.captureTooSlow() ) {
+                // this phone couldn't keep up with the bigger capture: use a smaller one from now on
+                long pixels = renderer.getInputWidth() * (long)renderer.getInputHeight();
+                Log.d(TAG, "ELS capture " + renderer.getInputWidth() + "x" + renderer.getInputHeight() + " too slow for this phone");
+                PreferenceManager.getDefaultSharedPreferences(context).edit().putLong(ELS_SLOW_CAPTURE_PREF, pixels).apply();
+                showElsToast("ELS will use a lighter capture size so videos keep a smooth frame rate");
+            }
             renderer.release();
         }
     }
@@ -1599,7 +1608,9 @@ public class CameraController2 extends CameraController {
         Range<Integer> fps_range = camera_settings.ae_target_fps_range;
         if( fps_range != null && fps_range.getUpper() != null && fps_range.getUpper() > 0 )
             target_fps = fps_range.getUpper();
-        android.util.Size capture_size = want_quality ? chooseElsCaptureSize(renderer.getWidth(), renderer.getHeight(), target_fps) : null;
+        // with stabilization, a capture just big enough for the crop is enough (less for the phone to do)
+        android.util.Size capture_size = want_quality ? chooseElsCaptureSize(renderer.getWidth(), renderer.getHeight(), target_fps,
+                want_stabilize ? stabilize_mode.cropZoom : 0.0) : null;
         if( capture_size != null ) {
             try {
                 renderer.setInputSize(capture_size.getWidth(), capture_size.getHeight());
@@ -1674,7 +1685,7 @@ public class CameraController2 extends CameraController {
      *  size, so a larger one may fail to configure. FULL guarantees one up to the maximum size.
      *  If a session still fails, onElsSessionFailed() falls back to Performance.
      */
-    private android.util.Size chooseElsCaptureSize(int output_width, int output_height, int target_fps) {
+    private android.util.Size chooseElsCaptureSize(int output_width, int output_height, int target_fps, double enough_scale) {
         Integer level = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
         if( level == null || (level != CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL && level != CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3) )
             return null;
@@ -1686,11 +1697,15 @@ public class CameraController2 extends CameraController {
         android.util.Size [] sizes = map.getOutputSizes(SurfaceTexture.class);
         if( sizes == null )
             return null;
+        long too_slow = PreferenceManager.getDefaultSharedPreferences(context).getLong(ELS_SLOW_CAPTURE_PREF, Long.MAX_VALUE);
         android.util.Size best = null;
+        android.util.Size enough = null; // the smallest size with room for the stabilization crop
         for(android.util.Size size : sizes) {
             int w = size.getWidth(), h = size.getHeight();
             if( w <= output_width || h <= output_height )
                 continue;
+            if( w * (long)h >= too_slow )
+                continue; // this phone couldn't keep up at this size
             if( w > ELS_MAX_CAPTURE_WIDTH || w > ELS_MAX_CAPTURE_SCALE * output_width )
                 continue;
             if( Math.abs(w * (long)output_height - h * (long)output_width) > 0.01 * w * output_height )
@@ -1700,7 +1715,12 @@ public class CameraController2 extends CameraController {
                 continue; // can't do the frame rate (allow a little rounding)
             if( best == null || w * h > best.getWidth() * best.getHeight() )
                 best = size;
+            if( enough_scale > 0.0 && w >= 0.99 * enough_scale * output_width
+                    && (enough == null || w * h < enough.getWidth() * enough.getHeight()) )
+                enough = size;
         }
+        if( enough != null )
+            best = enough;
         if( MyDebug.LOG )
             Log.d(TAG, "ELS capture size for " + output_width + "x" + output_height + " at " + target_fps + " fps: " + (best == null ? "none" : best.getWidth() + "x" + best.getHeight()));
         return best;

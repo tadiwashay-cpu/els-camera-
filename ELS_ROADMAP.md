@@ -230,6 +230,15 @@ Step 1 done (Dec 2026), each with its own setting in Settings > Video:
 - Also: Camera2 video at the default frame rate may now drop to 15 fps in low light, so night
   video gets up to twice the exposure per frame.
 
+Dropped frames (Dec 2026): a 2560x1440 Quality capture with the de-sharpen filter was too much
+for the 12C's GPU (about 11 of 30 frames a second kept). The frame meter couldn't see it, as
+every frame was equally slow. ElsFrameRateGuard (JVM-tested in ElsFrameRateGuardTest) now
+compares frames delivered by the camera with frames processed, so a camera that slows down in
+low light doesn't count. After 1.5 s below 90% it skips the de-sharpen taps and analyses every
+other frame; if that is still not enough, the capture size is remembered as too slow and later
+recordings use a smaller one. With stabilization, the capture is now the smallest size with
+room for the crop rather than the largest.
+
 Next: local tone mapping (brightness grid), then skin/sky protection, then temporal noise
 reduction.
 

@@ -375,6 +375,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
     private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+    // frame rate guard: lightens the work if the phone can't keep up with the camera
+    private final ElsFrameRateGuard rateGuard = new ElsFrameRateGuard();
+    private long cameraFrames = 0; // GL thread
+    private volatile int guardLevel = ElsFrameRateGuard.LEVEL_NORMAL;
+
     // Phase 9: light
     private final ElsToneAdapter tone = new ElsToneAdapter();
     private volatile boolean adaptiveLight = false;
@@ -818,6 +823,26 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return targetV;
     }
 
+    /** On the GL thread, after each frame taken from the camera. */
+    private void checkFrameRate(long processedFrames) {
+        int level = rateGuard.update(cameraFrames, processedFrames, System.nanoTime() / 1.0e9);
+        if( level != guardLevel ) {
+            Log.d(TAG, "frame rate guard: level " + guardLevel + " -> " + level + " (camera frames " + cameraFrames + ", processed " + processedFrames + ")");
+            guardLevel = level;
+        }
+    }
+
+    /** Whether the de-sharpen filter's extra texture reads are skipped to keep up. */
+    private boolean lightenFilter() {
+        return guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTER;
+    }
+
+    /** True if this recording couldn't keep up even with lighter work, while capturing bigger
+     *  than the recording: later recordings should capture at the recording size. */
+    public boolean captureTooSlow() {
+        return guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTEST && inputWidth * inputHeight > width * height;
+    }
+
     /** Phase 9 light options. Call before recording starts. */
     public void setLightOptions(boolean adaptive, boolean highlights) {
         this.adaptiveLight = adaptive;
@@ -1039,7 +1064,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     @Override
     public void onFrameAvailable(SurfaceTexture st) {
-        // called on the GL thread, as we passed our handler to setOnFrameAvailableListener
+        // called on the GL thread, as we passed our handler to setOnFrameAvailableListener.
+        // Called once for every frame the camera delivers, even if we're too slow to take each one
+        cameraFrames++;
         drawFrame();
     }
 
@@ -1073,8 +1100,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
             // neighbour taps one camera pixel apart, so de-sharpening works at the scale the camera sharpened
             GLES20.glUniform2f(uTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
-            GLES20.glUniform1f(uDeringLoc, params[P_DERING]);
-            GLES20.glUniform1f(uSoftenLoc, params[P_SOFTEN]);
+            GLES20.glUniform1f(uDeringLoc, lightenFilter() ? 0.0f : params[P_DERING]);
+            GLES20.glUniform1f(uSoftenLoc, lightenFilter() ? 0.0f : params[P_SOFTEN]);
             GLES20.glUniform1f(uSatLoc, params[P_SAT]);
             GLES20.glUniform1f(uVibLoc, params[P_VIB]);
             GLES20.glUniform1f(uContrastLoc, params[P_CONTRAST]);
@@ -1101,6 +1128,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             long now = System.nanoTime();
             meter.onFrame(timestamp, now - start);
             frameCount++;
+            checkFrameRate(frameCount);
             if( now - lastLogTime > 2000000000L ) {
                 lastLogTime = now;
                 Log.d(TAG, "frames: " + frameCount + ", fps: " + meter.getFps() + ", dropped: " + meter.getDroppedFrames()
@@ -1436,7 +1464,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
             // the small grey copy, unless there's nowhere to put it (or the phone needs the
             // analysis cut back to every other frame)
-            boolean analyseThis = !analyseEveryOther || (index & 1) == 0;
+            boolean everyOther = analyseEveryOther || guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTER;
+            boolean analyseThis = !everyOther || (index & 1) == 0;
             if( analyseThis && (gles3 ? hasReadbackBuffer() : pendingAnalyses.get() < MAX_PENDING_ANALYSES) ) {
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebuffer);
                 GLES20.glViewport(0, 0, analysisWidth / 4, analysisHeight);
@@ -1466,6 +1495,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
             glBusyNs += System.nanoTime() - start;
+            checkFrameRate(nextFrameIndex);
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to process frame: " + e);
@@ -1751,8 +1781,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             }
             GLES20.glUniformMatrix4fv(wpTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
             GLES20.glUniform2f(wpTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
-            GLES20.glUniform1f(wpDeringLoc, params[P_DERING]);
-            GLES20.glUniform1f(wpSoftenLoc, params[P_SOFTEN]);
+            GLES20.glUniform1f(wpDeringLoc, lightenFilter() ? 0.0f : params[P_DERING]);
+            GLES20.glUniform1f(wpSoftenLoc, lightenFilter() ? 0.0f : params[P_SOFTEN]);
             GLES20.glUniform1f(wpSatLoc, params[P_SAT]);
             GLES20.glUniform1f(wpVibLoc, params[P_VIB]);
             GLES20.glUniform1f(wpContrastLoc, params[P_CONTRAST]);

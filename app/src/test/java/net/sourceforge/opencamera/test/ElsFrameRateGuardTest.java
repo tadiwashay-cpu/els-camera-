@@ -1,0 +1,77 @@
+package net.sourceforge.opencamera.test;
+
+import net.sourceforge.opencamera.cameracontroller.ElsFrameRateGuard;
+
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+
+/** Tests the frame rate guard that lightens ELS's work on a slow phone. */
+public class ElsFrameRateGuardTest {
+    /** Runs for the given seconds, at cameraFps from the camera of which keptFps are processed.
+     *  Returns the level at the end. */
+    private static int run(ElsFrameRateGuard guard, double[] time, long[] counts, double seconds, double cameraFps, double keptFps) {
+        int level = guard.getLevel();
+        double dt = 1.0 / cameraFps;
+        double kept = counts[1];
+        for(double t = 0; t < seconds; t += dt) {
+            time[0] += dt;
+            counts[0]++;
+            kept += keptFps / cameraFps;
+            counts[1] = (long)kept;
+            level = guard.update(counts[0], counts[1], time[0]);
+        }
+        return level;
+    }
+
+    @Test
+    public void keepingUpStaysNormal() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, new double[1], new long[2], 20, 30, 30));
+    }
+
+    @Test
+    public void cameraSlowingInLowLightIsNotDropping() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        run(guard, time, counts, 5, 30, 30);
+        // the camera itself drops to 15 fps in the dark, and every frame is still processed
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, time, counts, 10, 15, 15));
+    }
+
+    @Test
+    public void fallingBehindStepsDown() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        // the screenshot: about 11 of 30 frames a second
+        int level = run(guard, time, counts, 5, 30, 11);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, level);
+        // still behind after lightening: the capture size is too big for the phone
+        level = run(guard, time, counts, 3, 30, 20);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTEST, level);
+    }
+
+    @Test
+    public void lighterIsEnoughStaysThere() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        // slow until the guard lightens the work (which takes effect at once on the phone)
+        run(guard, time, counts, 4.2, 30, 20);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, guard.getLevel());
+        // lighter work keeps up: no further step, and no stepping back
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 20, 30, 30));
+    }
+
+    @Test
+    public void briefHiccupIsIgnored() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        run(guard, time, counts, 5, 30, 30);
+        run(guard, time, counts, 1, 30, 15); // one slow second
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, time, counts, 5, 30, 30));
+    }
+}
