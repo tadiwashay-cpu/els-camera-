@@ -121,6 +121,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
     private PermissionHandler permissionHandler;
     private SettingsManager settingsManager;
     private MainUI mainUI;
+    private net.sourceforge.opencamera.ui.ElsCameraUI elsCameraUI; // ELS camera screen
     private ManualSeekbars manualSeekbars;
     private MyApplicationInterface applicationInterface;
     private TextFormatter textFormatter;
@@ -373,6 +374,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
 
         // set up the camera and its preview
         preview = new Preview(applicationInterface, (this.findViewById(R.id.preview)));
+        // ELS: the camera screen drawn over the preview
+        elsCameraUI = new net.sourceforge.opencamera.ui.ElsCameraUI(this);
+        elsCameraUI.attach();
         if( MyDebug.LOG )
             Log.d(TAG, "onCreate: time after creating preview: " + (System.currentTimeMillis() - debug_time));
 
@@ -1307,6 +1311,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         }
         super.onResume();
         this.app_is_paused = false; // must be set before initLocation() at least
+        if( elsCameraUI != null )
+            elsCameraUI.onResume();
 
         // this is intentionally true, not false, as the uncovering happens in DrawPreview when we receive frames from the camera after it's opened
         // (this should already have been set from the call in onPause(), but we set it here again just in case)
@@ -1495,6 +1501,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             debug_time = System.currentTimeMillis();
         }
         super.onPause(); // docs say to call this before freeing other things
+        if( elsCameraUI != null )
+            elsCameraUI.onPause();
         this.app_is_paused = true;
 
         mainUI.destroyPopup(); // important as user could change/reset settings from Android settings when pausing

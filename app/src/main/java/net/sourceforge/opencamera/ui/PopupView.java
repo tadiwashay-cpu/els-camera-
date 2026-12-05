@@ -963,7 +963,7 @@ public class PopupView extends LinearLayout {
 
             final String [] grid_values = getResources().getStringArray(R.array.preference_grid_values);
             String [] grid_entries = getResources().getStringArray(R.array.preference_grid_entries);
-            String grid_value = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none");
+            String grid_value = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_3x3");
             grid_index = Arrays.asList(grid_values).indexOf(grid_value);
             if( grid_index == -1 ) {
                 if( MyDebug.LOG )

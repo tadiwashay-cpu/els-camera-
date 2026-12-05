@@ -144,7 +144,9 @@ public class DrawPreview {
 
     // avoid doing things that allocate memory every frame!
     private final Paint p = new Paint();
+    private static final int ELS_GOLD = Color.rgb(255, 214, 10); // ELS: the gold of the camera screen
     private final RectF draw_rect = new RectF();
+    private final RectF temp_rectf = new RectF(); // ELS: scratch rectangle for the crop frame
     private final int [] gui_location = new int[2];
     private final static DecimalFormat decimalFormat = new DecimalFormat("#0.0");
     private final float scale_font; // SP scaling
@@ -725,7 +727,7 @@ public class DrawPreview {
 
         auto_stabilise_pref = applicationInterface.getAutoStabilisePref();
 
-        preference_grid_pref = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none");
+        preference_grid_pref = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_3x3");
 
         ghost_image_pref = sharedPreferences.getString(PreferenceKeys.GhostImagePreferenceKey, "preference_ghost_image_off");
         if( ghost_image_pref.equals("preference_ghost_image_selected") ) {
@@ -2025,22 +2027,39 @@ public class DrawPreview {
         float left = (float)(0.5 * w * (1.0 - 1.0 / zoom));
         float top = (float)(0.5 * h * (1.0 - 1.0 / zoom));
         float right = w - left, bottom = h - top;
-        float len = Math.min(right - left, bottom - top) * 0.08f;
+        // ELS look: a dashed gold frame, labelled
+        float dash = 6 * scale_dp;
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(stroke_width * 1.5f);
-        p.setColor(Color.WHITE);
-        p.setAlpha(160);
-        canvas.drawLine(left, top, left + len, top, p);
-        canvas.drawLine(left, top, left, top + len, p);
-        canvas.drawLine(right, top, right - len, top, p);
-        canvas.drawLine(right, top, right, top + len, p);
-        canvas.drawLine(left, bottom, left + len, bottom, p);
-        canvas.drawLine(left, bottom, left, bottom - len, p);
-        canvas.drawLine(right, bottom, right - len, bottom, p);
-        canvas.drawLine(right, bottom, right, bottom - len, p);
-        p.setStyle(Paint.Style.FILL); // reset
+        p.setStrokeWidth(1.5f * scale_dp);
+        p.setColor(ELS_GOLD);
+        p.setAlpha(217);
+        p.setPathEffect(new android.graphics.DashPathEffect(new float[]{dash, dash * 0.7f}, 0));
+        temp_rectf.set(left, top, right, bottom);
+        canvas.drawRoundRect(temp_rectf, 6 * scale_dp, 6 * scale_dp, p);
+        p.setPathEffect(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setAlpha(255);
+        boolean locked = false;
+        if( preview.isVideoRecording() ) {
+            CameraController.ElsStatus status = camera_controller.getElsStatus();
+            locked = status != null && status.tracking_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_GOOD;
+        }
+        String label = locked ? "ELS CROP \u00B7 LOCKED" : "ELS CROP";
+        p.setTextSize(10 * scale_font);
+        p.setTypeface(Typeface.DEFAULT_BOLD);
+        p.setLetterSpacing(0.08f);
+        float text_w = p.measureText(label);
+        float pad_x = 7 * scale_dp, pad_y = 3 * scale_dp;
+        float label_left = left + 8 * scale_dp, label_top = top + 8 * scale_dp;
+        Paint.FontMetrics fm = p.getFontMetrics();
+        temp_rectf.set(label_left, label_top, label_left + text_w + 2 * pad_x, label_top + (fm.descent - fm.ascent) + 2 * pad_y);
+        p.setColor(Color.argb(140, 0, 0, 0));
+        canvas.drawRoundRect(temp_rectf, 4 * scale_dp, 4 * scale_dp, p);
+        p.setColor(ELS_GOLD);
+        canvas.drawText(label, label_left + pad_x, label_top + pad_y - fm.ascent, p);
+        p.setLetterSpacing(0.0f); // reset
+        p.setTypeface(Typeface.DEFAULT); // reset
         p.setStrokeWidth(stroke_width); // reset
-        p.setAlpha(255); // reset
     }
 
     /** ELS lock on a point: a ring where the locked point is on the preview (which shows the
@@ -3044,10 +3063,11 @@ public class DrawPreview {
             }
             int size = (int)radius;
 
+            // ELS look: a gold square once focused
             if( preview.isFocusRecentSuccess() )
-                p.setColor(Color.rgb(20, 231, 21)); // Green A400
+                p.setColor(ELS_GOLD);
             else if( preview.isFocusRecentFailure() )
-                p.setColor(Color.rgb(244, 67, 54)); // Red 500
+                p.setColor(Color.rgb(255, 99, 88));
             else
                 p.setColor(Color.WHITE);
             p.setStyle(Paint.Style.STROKE);
@@ -3063,18 +3083,16 @@ public class DrawPreview {
                 pos_x = canvas.getWidth() / 2;
                 pos_y = canvas.getHeight() / 2;
             }
-            float frac = 0.5f;
-            // horizontal strokes
-            canvas.drawLine(pos_x - size, pos_y - size, pos_x - frac*size, pos_y - size, p);
-            canvas.drawLine(pos_x + frac*size, pos_y - size, pos_x + size, pos_y - size, p);
-            canvas.drawLine(pos_x - size, pos_y + size, pos_x - frac*size, pos_y + size, p);
-            canvas.drawLine(pos_x + frac*size, pos_y + size, pos_x + size, pos_y + size, p);
-            // vertical strokes
-            canvas.drawLine(pos_x - size, pos_y - size, pos_x - size, pos_y - frac*size, p);
-            canvas.drawLine(pos_x - size, pos_y + frac*size, pos_x - size, pos_y + size, p);
-            canvas.drawLine(pos_x + size, pos_y - size, pos_x + size, pos_y - frac*size, p);
-            canvas.drawLine(pos_x + size, pos_y + frac*size, pos_x + size, pos_y + size, p);
+            p.setStrokeWidth(1.5f * scale_dp);
+            canvas.drawRect(pos_x - size, pos_y - size, pos_x + size, pos_y + size, p);
+            // small ticks at the middle of each side
+            float tick = size * 0.18f;
+            canvas.drawLine(pos_x, pos_y - size, pos_x, pos_y - size + tick, p);
+            canvas.drawLine(pos_x, pos_y + size, pos_x, pos_y + size - tick, p);
+            canvas.drawLine(pos_x - size, pos_y, pos_x - size + tick, pos_y, p);
+            canvas.drawLine(pos_x + size, pos_y, pos_x + size - tick, pos_y, p);
             p.setStyle(Paint.Style.FILL); // reset
+            p.setStrokeWidth(stroke_width); // reset
         }
     }
 

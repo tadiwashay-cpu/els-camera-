@@ -166,6 +166,20 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
 - "Open Camera" is gone from the app's name, settings text, dialogs and translations. The
   online help and online privacy links pointed at the original app's website, so they're gone.
   The privacy policy text is ELS's own.
+- New camera screen (`ui/ElsCameraUI.java`), following the iPhone-style design canvas:
+  - Top bar: flash; the ELS pill (tap for the next mode, long-press for the controls); the
+    output pill (opens the controls sheet). While recording, the pill shows a red timer.
+  - Over the preview: a stability meter while recording, zoom pills, a gold dashed ELS crop
+    frame ("ELS CROP · LOCKED" while tracking), a gold focus square and the thirds grid.
+  - Bottom: ELS mode chips (Off, Auto, Standard, Walk, Pan, Steady, Lock), the VIDEO / PHOTO /
+    PRO strip (PRO opens manual exposure), and gallery, shutter and switch camera. While
+    recording, these become pause and snapshot.
+  - Controls sheet: stabilization on/off and its modes, the video look, camera sharpening,
+    noise reduction, Quality/Performance capture, photo size, the quick menu and Settings.
+  - The old on-screen buttons still exist but are kept invisible (other code lays things out
+    around them).
+  - The camera screen is locked to portrait, like the iPhone. Recordings still follow how the
+    phone is held.
 - **Kept on purpose:** Settings > Open Source licences > "Based on Open Camera". It credits
   Mark Harman and the GPL v3. The GPL requires this notice, so it must stay. The Java package
   names inside the code are also unchanged; users never see them.

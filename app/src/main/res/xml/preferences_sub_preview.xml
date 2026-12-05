@@ -199,7 +199,7 @@
         android:summary="%s"
         android:entries="@array/preference_grid_entries"
         android:entryValues="@array/preference_grid_values"
-        android:defaultValue="preference_grid_none"
+        android:defaultValue="preference_grid_3x3"
         />
 
     <ListPreference
