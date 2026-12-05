@@ -1118,6 +1118,7 @@
     <!-- ELS: GPU de-sharpen and colour stage for recorded video -->
     <string name="preference_els_mode">ELS video look (recording only, preview unchanged)</string>
     <string-array name="preference_els_mode_entries">
+        <item>Auto: de-sharpen only if the camera can\'t switch sharpening off</item>
         <item>Off</item>
         <item>Natural: less harsh, gentle colour</item>
         <item>Vivid: richer colour</item>
@@ -1125,11 +1126,40 @@
         <item>De-sharpen only: no colour change</item>
     </string-array>
     <string-array name="preference_els_mode_values">
+        <item>auto</item>
         <item>off</item>
         <item>natural</item>
         <item>vivid</item>
         <item>soft</item>
         <item>desharpen</item>
+    </string-array>
+
+    <!-- ELS: adjustments on top of the chosen ELS look (phase 3) -->
+    <string name="preference_els_warmth">ELS warmth</string>
+    <string name="preference_els_warmth_summary">%s. Cooler (blue) to warmer (amber). Applies to the Natural, Vivid and Soft looks.</string>
+    <string name="preference_els_tint">ELS tint</string>
+    <string name="preference_els_tint_summary">%s. Greener to more magenta, to correct a colour cast. Applies to the Natural, Vivid and Soft looks.</string>
+    <string name="preference_els_saturation">ELS saturation</string>
+    <string name="preference_els_saturation_summary">%s. Less to more colour. Applies to the Natural, Vivid and Soft looks.</string>
+    <string name="preference_els_tone">ELS tone curve</string>
+    <string name="preference_els_tone_summary">%s. Flatter (lifted shadows) to punchier (gentle S-curve, no clipping). Applies to the Natural, Vivid and Soft looks.</string>
+    <string-array name="preference_els_adjust_entries">
+        <item>-3</item>
+        <item>-2</item>
+        <item>-1</item>
+        <item>0 (preset)</item>
+        <item>+1</item>
+        <item>+2</item>
+        <item>+3</item>
+    </string-array>
+    <string-array name="preference_els_adjust_values">
+        <item>-3</item>
+        <item>-2</item>
+        <item>-1</item>
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
     </string-array>
 
     <!-- ELS: capability report (phase 2) -->

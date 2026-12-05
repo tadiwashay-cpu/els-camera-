@@ -67,6 +67,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.TextureView;
 import android.view.WindowMetrics;
+import android.content.SharedPreferences; // ELS: to read the ELS video look settings
 import android.preference.PreferenceManager; // ELS: to read the ELS video look setting
 import android.widget.Toast; // ELS: to tell the user whether the ELS stage started
 
@@ -278,6 +279,9 @@ public class CameraController2 extends CameraController {
     private Surface video_recorder_surface;
     // ELS: GPU stage between the camera and the video recorder, or null if not in use
     private ElsRenderer els_renderer;
+    // ELS: {requested, reported} edge (sharpening) mode from the latest capture result that had
+    // both, or null if none yet; lets us tell whether the camera honours EDGE_MODE_OFF
+    private volatile int [] els_last_edge_modes;
 
     private int preview_width;
     private int preview_height;
@@ -1479,25 +1483,36 @@ public class CameraController2 extends CameraController {
         if( recorder_surface == null ) {
             return null;
         }
-        int mode = ElsRenderer.MODE_OFF;
+        int chosen_mode;
+        int mode;
+        float [] params;
         try {
-            String value = PreferenceManager.getDefaultSharedPreferences(context).getString("preference_els_mode", "off");
-            mode = ElsRenderer.modeFromPref(value);
+            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+            chosen_mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
+            mode = resolveElsMode(chosen_mode);
+            params = ElsRenderer.readParams(prefs, mode);
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to read ELS preference: " + e);
+            return recorder_surface;
         }
         if( mode == ElsRenderer.MODE_OFF ) {
             return recorder_surface;
         }
         if( want_video_high_speed || sessionType == SessionType.SESSIONTYPE_EXTENSION ) {
-            showElsToast("ELS look is not available in this video mode");
+            // only tell the user if they picked a look themselves
+            if( chosen_mode != ElsRenderer.MODE_AUTO )
+                showElsToast("ELS look is not available in this video mode");
             return recorder_surface;
         }
         try {
-            ElsRenderer renderer = new ElsRenderer(recorder_surface, mode);
+            ElsRenderer renderer = new ElsRenderer(recorder_surface, params);
             els_renderer = renderer;
-            showElsToast("ELS look: " + ElsRenderer.modeName(mode) + " (" + renderer.getWidth() + "x" + renderer.getHeight() + ")");
+            String size = " (" + renderer.getWidth() + "x" + renderer.getHeight() + ")";
+            if( chosen_mode == ElsRenderer.MODE_AUTO )
+                showElsToast("ELS auto: camera is still sharpening, applying de-sharpen" + size);
+            else
+                showElsToast("ELS look: " + ElsRenderer.modeName(mode) + size);
             return renderer.getInputSurface();
         }
         catch(RuntimeException e) {
@@ -1505,6 +1520,26 @@ public class CameraController2 extends CameraController {
             showElsToast("ELS look failed to start, recording normally");
             return recorder_surface;
         }
+    }
+
+    /** ELS: turns MODE_AUTO into MODE_OFF if the preview/recording request asks for EDGE_MODE_OFF
+     *  (whether set by us or by the template) and the camera hasn't been seen ignoring that request,
+     *  otherwise MODE_DESHARPEN: the camera is sharpening, or we can't tell, and budget phones
+     *  usually do. Other modes are returned unchanged.
+     */
+    private int resolveElsMode(int mode) {
+        if( mode != ElsRenderer.MODE_AUTO )
+            return mode;
+        Integer requested = previewBuilder == null ? null : previewBuilder.get(CaptureRequest.EDGE_MODE);
+        int [] last = els_last_edge_modes;
+        boolean sharpening_off = requested != null && requested == CameraMetadata.EDGE_MODE_OFF;
+        if( sharpening_off && last != null && last[0] == CameraMetadata.EDGE_MODE_OFF && last[1] != CameraMetadata.EDGE_MODE_OFF ) {
+            // the camera was asked for EDGE_MODE_OFF but reported it still sharpened
+            sharpening_off = false;
+        }
+        if( MyDebug.LOG )
+            Log.d(TAG, "ELS auto: requested edge mode " + requested + ", last {requested, reported} " + Arrays.toString(last));
+        return sharpening_off ? ElsRenderer.MODE_OFF : ElsRenderer.MODE_DESHARPEN;
     }
 
     private void showElsToast(final String message) {
@@ -8461,6 +8496,17 @@ public class CameraController2 extends CameraController {
         /** Updates cached information regarding the capture result.
          */
         private void updateCachedCaptureResult(CaptureResult result) {
+            // ELS: remember which sharpening mode the camera was asked for and really used, so we can
+            // tell if it ignores EDGE_MODE_OFF
+            {
+                Integer requested = result.getRequest().get(CaptureRequest.EDGE_MODE);
+                Integer reported = result.get(CaptureResult.EDGE_MODE);
+                if( requested != null && reported != null ) {
+                    int [] last = els_last_edge_modes;
+                    if( last == null || last[0] != requested || last[1] != reported )
+                        els_last_edge_modes = new int[]{requested, reported};
+                }
+            }
             if( modified_from_camera_settings ) {
                 // don't update capture results!
                 // otherwise have problem taking HDR photos twice in a row, the second one will pick up the exposure time as

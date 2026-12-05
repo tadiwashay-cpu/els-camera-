@@ -1,5 +1,6 @@
 package net.sourceforge.opencamera.cameracontroller;
 
+import android.content.SharedPreferences;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
@@ -15,6 +16,8 @@ import android.os.Process;
 import android.util.Log;
 import android.view.Surface;
 
+import net.sourceforge.opencamera.MyDebug;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -27,7 +30,7 @@ import java.util.concurrent.TimeUnit;
  *   camera --> (input surface) --> GPU shader --> recorder surface
  *
  * The shader (1) removes sharpening halos and crunchy edges that budget phones add, and
- * (2) applies gentle colour correction (saturation, vibrance, contrast, warmth).
+ * (2) applies gentle colour correction (warmth, tint, saturation, vibrance, contrast, tone curve).
  *
  * Stage 1 only does this for the RECORDED video; the live preview is not processed.
  * This class is also where the stabilization warp will be added in a later stage.
@@ -44,20 +47,43 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final int MODE_VIVID = 2;
     public static final int MODE_SOFT = 3;
     public static final int MODE_DESHARPEN = 4;
+    /** Only de-sharpens when the camera is still sharpening; resolved by CameraController2 to
+     *  MODE_OFF or MODE_DESHARPEN before a renderer is made. */
+    public static final int MODE_AUTO = 5;
+
+    public static final String PREF_MODE = "preference_els_mode";
+    public static final String PREF_MODE_DEFAULT = "auto";
+    // user adjustments applied on top of the chosen preset, each stored as a step from "-3" to "3"
+    public static final String PREF_WARMTH = "preference_els_warmth";
+    public static final String PREF_TINT = "preference_els_tint";
+    public static final String PREF_SATURATION = "preference_els_saturation";
+    public static final String PREF_TONE = "preference_els_tone";
 
     // not defined in EGL14: EGL_RECORDABLE_ANDROID tells EGL the surface feeds a video encoder
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
 
-    /** Preset values. Order: dering, soften, saturation, vibrance, contrast, warmth.
-     *  These are starting values to be tuned by eye on the real phone.
+    // indices into a parameter array
+    private static final int P_DERING = 0, P_SOFTEN = 1, P_SAT = 2, P_VIB = 3, P_CONTRAST = 4, P_WARM = 5, P_TINT = 6, P_TONE = 7;
+    private static final int N_PARAMS = 8;
+
+    /** Preset values, indexed by mode. Order: dering, soften, saturation, vibrance, contrast,
+     *  warmth (+ is warmer), tint (+ is more magenta, - more green), tone (+ is a gentle S-curve,
+     *  - flattens and lifts shadows). These are starting values to be tuned by eye on the real phone.
      */
     private static final float[][] PRESETS = {
-            {0.0f, 0.00f, 1.00f, 0.00f, 1.00f, 0.000f}, // off (pass-through)
-            {0.7f, 0.15f, 1.05f, 0.20f, 1.04f, 0.008f}, // natural
-            {0.7f, 0.10f, 1.12f, 0.30f, 1.10f, 0.012f}, // vivid
-            {0.8f, 0.35f, 1.00f, 0.10f, 1.00f, 0.000f}, // soft
-            {1.0f, 0.30f, 1.00f, 0.00f, 1.00f, 0.000f}, // de-sharpen only
+            {0.0f, 0.00f, 1.00f, 0.00f, 1.00f, 0.000f, 0.000f,  0.00f}, // off (pass-through)
+            {0.7f, 0.15f, 1.05f, 0.20f, 1.00f, 0.008f, 0.000f,  0.15f}, // natural
+            {0.7f, 0.10f, 1.12f, 0.30f, 1.04f, 0.012f, 0.000f,  0.30f}, // vivid
+            {0.8f, 0.35f, 1.00f, 0.10f, 1.00f, 0.000f, 0.000f, -0.15f}, // soft
+            {1.0f, 0.30f, 1.00f, 0.00f, 1.00f, 0.000f, 0.000f,  0.00f}, // de-sharpen only
     };
+
+    // how far one adjustment step moves each parameter
+    private static final float STEP_WARM = 0.006f;
+    private static final float STEP_TINT = 0.006f;
+    private static final float STEP_SAT = 0.05f;
+    private static final float STEP_TONE = 0.10f;
+    private static final int MAX_STEPS = 3;
 
     private static final String VERTEX_SHADER =
             "uniform mat4 uTexMatrix;\n" +
@@ -85,6 +111,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uVib;\n" +
             "uniform float uContrast;\n" +
             "uniform float uWarm;\n" +
+            "uniform float uTint;\n" +
+            "uniform float uTone;\n" +
             "void main() {\n" +
             "    vec3 c = texture2D(sTex, vTex).rgb;\n" +
             "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
@@ -99,22 +127,39 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "        c = mix(c, clamp(c, mn, mx), uDering);\n" +
             "        c = mix(c, (l + r + up + dn) * 0.25, uSoften);\n" +
             "    }\n" +
+            "    // white balance: warmth moves along blue-amber, tint along green-magenta\n" +
             "    c.r += uWarm;\n" +
             "    c.b -= uWarm;\n" +
+            "    c.g -= uTint;\n" +
             "    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
             "    float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n" +
             "    // vibrance: lift dull colours more than colours that are already strong\n" +
             "    float amount = uSat + uVib * (1.0 - clamp(chroma * 2.0, 0.0, 1.0));\n" +
             "    c = mix(vec3(luma), c, amount);\n" +
-            "    c = (c - 0.5) * uContrast + 0.5;\n" +
+            "    c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);\n" +
+            "    // tone curve: blend towards a smooth S-curve (uTone > 0) or away from it (uTone < 0),\n" +
+            "    // which unlike linear contrast never clips the shadows or highlights\n" +
+            "    vec3 s = c * c * (3.0 - 2.0 * c);\n" +
+            "    c = mix(c, s, uTone);\n" +
             "    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n" +
             "}\n";
 
     private static final float[] POSITIONS = {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f};
     private static final float[] TEXCOORDS = {0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f};
+    /** What SurfaceTexture.getTransformMatrix() returns for a buffer with no transform: only the
+     *  vertical flip between buffer rows and GL texture coordinates. Camera2 tags preview-type
+     *  outputs with a rotation for the sensor orientation, but the video encoder ignores that tag
+     *  (the recorder's orientation hint rotates the video on playback instead). To record what the
+     *  encoder would have got from the camera, we ignore it too and use this matrix.
+     */
+    private static final float[] ENCODER_TEX_MATRIX = {
+            1f, 0f, 0f, 0f,
+            0f, -1f, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            0f, 1f, 0f, 1f};
 
     private final Surface outputSurface;
-    private final float[] preset;
+    private final float[] params;
 
     private HandlerThread thread;
     private Handler handler;
@@ -127,13 +172,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private int program = 0;
     private int oesTexture = 0;
     private int aPositionLoc, aTexCoordLoc;
-    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc;
+    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc;
     private FloatBuffer positionBuffer;
     private FloatBuffer texCoordBuffer;
     private SurfaceTexture surfaceTexture;
     private Surface inputSurface;
     private int width, height;
     private final float[] texMatrix = new float[16];
+    private boolean texMatrixLogged = false;
     private long lastTimestamp = Long.MIN_VALUE;
     private boolean clockChecked = false;
     private long timestampOffset = 0;
@@ -150,7 +196,37 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             return MODE_SOFT;
         else if( "desharpen".equals(value) )
             return MODE_DESHARPEN;
+        else if( "auto".equals(value) )
+            return MODE_AUTO;
         return MODE_OFF;
+    }
+
+    /** Returns the shader parameters for mode (which must not be MODE_AUTO), with the user's
+     *  warmth, tint, saturation and tone adjustments added to the colour looks. MODE_OFF and
+     *  MODE_DESHARPEN (and so AUTO) promise no colour change, so they ignore the adjustments.
+     */
+    public static float[] readParams(SharedPreferences prefs, int mode) {
+        if( mode < 0 || mode >= PRESETS.length )
+            mode = MODE_OFF;
+        float[] params = PRESETS[mode].clone();
+        if( mode != MODE_OFF && mode != MODE_DESHARPEN ) {
+            params[P_WARM] += STEP_WARM * readStep(prefs, PREF_WARMTH);
+            params[P_TINT] += STEP_TINT * readStep(prefs, PREF_TINT);
+            params[P_SAT] = Math.max(0.0f, params[P_SAT] + STEP_SAT * readStep(prefs, PREF_SATURATION));
+            params[P_TONE] += STEP_TONE * readStep(prefs, PREF_TONE);
+        }
+        return params;
+    }
+
+    private static int readStep(SharedPreferences prefs, String key) {
+        try {
+            int step = Integer.parseInt(prefs.getString(key, "0"));
+            return Math.max(-MAX_STEPS, Math.min(MAX_STEPS, step));
+        }
+        catch(NumberFormatException e) {
+            Log.e(TAG, "bad value for " + key);
+            return 0;
+        }
     }
 
     public static String modeName(int mode) {
@@ -163,6 +239,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 return "Soft";
             case MODE_DESHARPEN:
                 return "De-sharpen only";
+            case MODE_AUTO:
+                return "Auto";
             default:
                 return "Off";
         }
@@ -170,14 +248,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     /**
      * @param outputSurface The recorder's input surface. Processed frames are drawn into it.
-     * @param mode          One of the MODE_ constants.
+     * @param params        Shader parameters, from readParams().
      * @throws RuntimeException if the GPU side could not be set up.
      */
-    public ElsRenderer(Surface outputSurface, int mode) {
+    public ElsRenderer(Surface outputSurface, float[] params) {
         this.outputSurface = outputSurface;
-        if( mode < 0 || mode >= PRESETS.length )
-            mode = MODE_OFF;
-        this.preset = PRESETS[mode];
+        if( params == null || params.length != N_PARAMS )
+            throw new IllegalArgumentException("expected " + N_PARAMS + " parameters");
+        this.params = params.clone();
 
         thread = new HandlerThread("ElsRenderer", Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
@@ -311,6 +389,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         uVibLoc = GLES20.glGetUniformLocation(program, "uVib");
         uContrastLoc = GLES20.glGetUniformLocation(program, "uContrast");
         uWarmLoc = GLES20.glGetUniformLocation(program, "uWarm");
+        uTintLoc = GLES20.glGetUniformLocation(program, "uTint");
+        uToneLoc = GLES20.glGetUniformLocation(program, "uTone");
 
         positionBuffer = toFloatBuffer(POSITIONS);
         texCoordBuffer = toFloatBuffer(TEXCOORDS);
@@ -348,20 +428,28 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 return; // no new frame
             }
             lastTimestamp = timestamp;
-            surfaceTexture.getTransformMatrix(texMatrix);
+            if( MyDebug.LOG && !texMatrixLogged ) {
+                // log what the camera tagged the frames with, to help debug orientation or a crop
+                // (which ENCODER_TEX_MATRIX doesn't apply) on new phones
+                texMatrixLogged = true;
+                surfaceTexture.getTransformMatrix(texMatrix);
+                Log.d(TAG, "camera transform matrix (ignored): " + java.util.Arrays.toString(texMatrix));
+            }
 
             GLES20.glUseProgram(program);
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture);
             GLES20.glUniform1i(uTexLoc, 0);
-            GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0);
+            GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
             GLES20.glUniform2f(uTexelLoc, 1.0f / width, 1.0f / height);
-            GLES20.glUniform1f(uDeringLoc, preset[0]);
-            GLES20.glUniform1f(uSoftenLoc, preset[1]);
-            GLES20.glUniform1f(uSatLoc, preset[2]);
-            GLES20.glUniform1f(uVibLoc, preset[3]);
-            GLES20.glUniform1f(uContrastLoc, preset[4]);
-            GLES20.glUniform1f(uWarmLoc, preset[5]);
+            GLES20.glUniform1f(uDeringLoc, params[P_DERING]);
+            GLES20.glUniform1f(uSoftenLoc, params[P_SOFTEN]);
+            GLES20.glUniform1f(uSatLoc, params[P_SAT]);
+            GLES20.glUniform1f(uVibLoc, params[P_VIB]);
+            GLES20.glUniform1f(uContrastLoc, params[P_CONTRAST]);
+            GLES20.glUniform1f(uWarmLoc, params[P_WARM]);
+            GLES20.glUniform1f(uTintLoc, params[P_TINT]);
+            GLES20.glUniform1f(uToneLoc, params[P_TONE]);
 
             GLES20.glEnableVertexAttribArray(aPositionLoc);
             GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 8, positionBuffer);

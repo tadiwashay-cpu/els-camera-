@@ -9,6 +9,8 @@ import android.util.Log;
 
 import net.sourceforge.opencamera.cameracontroller.CameraController;
 
+import java.util.Arrays;
+
 public class PreferenceSubProcessing extends PreferenceSubScreen {
     private static final String TAG = "PreferenceSubProcessing";
 
@@ -53,7 +55,10 @@ public class PreferenceSubProcessing extends PreferenceSubScreen {
         if( edge_mode_values != null && edge_mode_values.length > 0 ) {
             String [] edge_mode_entries = bundle.getStringArray("edge_modes_entries");
             if( edge_mode_entries != null && edge_mode_entries.length == edge_mode_values.length ) { // should always be true here, but just in case
-                MyPreferenceFragment.readFromBundle(this, edge_mode_values, edge_mode_entries, PreferenceKeys.EdgeModePreferenceKey, CameraController.EDGE_MODE_DEFAULT, "preferences_root");
+                // ELS: in video mode show "off" as the default when the camera supports it, matching MyApplicationInterface.getEdgeModePref()
+                boolean is_video = sharedPreferences.getBoolean(PreferenceKeys.IsVideoPreferenceKey, false);
+                String edge_mode_default = is_video && Arrays.asList(edge_mode_values).contains(CameraController.EDGE_MODE_ELS_DEFAULT) ? CameraController.EDGE_MODE_ELS_DEFAULT : CameraController.EDGE_MODE_DEFAULT;
+                MyPreferenceFragment.readFromBundle(this, edge_mode_values, edge_mode_entries, PreferenceKeys.EdgeModePreferenceKey, edge_mode_default, "preferences_root");
                 has_edge_mode = true;
             }
         }

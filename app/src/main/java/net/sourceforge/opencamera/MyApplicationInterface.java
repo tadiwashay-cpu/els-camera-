@@ -495,7 +495,11 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public String getEdgeModePref() {
-        return sharedPreferences.getString(PreferenceKeys.EdgeModePreferenceKey, CameraController.EDGE_MODE_DEFAULT);
+        // ELS: in video mode default to sharpening off (if the camera doesn't support "off",
+        // CameraController2.setEdgeMode() keeps the device default); photos keep the device default.
+        // Switching between photo and video reopens the camera, so this is re-read for the new mode.
+        String default_value = isVideoPref() ? CameraController.EDGE_MODE_ELS_DEFAULT : CameraController.EDGE_MODE_DEFAULT;
+        return sharedPreferences.getString(PreferenceKeys.EdgeModePreferenceKey, default_value);
     }
 
     @Override

@@ -39,6 +39,7 @@ public abstract class CameraController {
     public static final String WHITE_BALANCE_DEFAULT = "auto"; // chosen to match Camera.Parameters.WHITE_BALANCE_AUTO, but we also use compatible values for Camera2 API
     public static final String ANTIBANDING_DEFAULT = "auto"; // chosen to match Camera.Parameters.ANTIBANDING_AUTO, but we also use compatible values for Camera2 API
     public static final String EDGE_MODE_DEFAULT = "default";
+    public static final String EDGE_MODE_ELS_DEFAULT = "off"; // ELS: default edge mode in video mode: sharpening off (only applied if the camera supports it)
     public static final String NOISE_REDUCTION_MODE_DEFAULT = "default";
     public static final String ISO_DEFAULT = "auto";
     public static final long EXPOSURE_TIME_DEFAULT = 1000000000L/30; // note, responsibility of callers to check that this is within the valid min/max range

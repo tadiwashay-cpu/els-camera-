@@ -24,7 +24,43 @@
         android:summary="%s"
         android:entries="@array/preference_els_mode_entries"
         android:entryValues="@array/preference_els_mode_values"
-        android:defaultValue="off"
+        android:defaultValue="auto"
+        />
+
+    <net.sourceforge.opencamera.ui.ArraySeekBarPreference
+        android:key="preference_els_warmth"
+        android:title="@string/preference_els_warmth"
+        android:summary="@string/preference_els_warmth_summary"
+        android:entries="@array/preference_els_adjust_entries"
+        android:entryValues="@array/preference_els_adjust_values"
+        android:defaultValue="0"
+        />
+
+    <net.sourceforge.opencamera.ui.ArraySeekBarPreference
+        android:key="preference_els_tint"
+        android:title="@string/preference_els_tint"
+        android:summary="@string/preference_els_tint_summary"
+        android:entries="@array/preference_els_adjust_entries"
+        android:entryValues="@array/preference_els_adjust_values"
+        android:defaultValue="0"
+        />
+
+    <net.sourceforge.opencamera.ui.ArraySeekBarPreference
+        android:key="preference_els_saturation"
+        android:title="@string/preference_els_saturation"
+        android:summary="@string/preference_els_saturation_summary"
+        android:entries="@array/preference_els_adjust_entries"
+        android:entryValues="@array/preference_els_adjust_values"
+        android:defaultValue="0"
+        />
+
+    <net.sourceforge.opencamera.ui.ArraySeekBarPreference
+        android:key="preference_els_tone"
+        android:title="@string/preference_els_tone"
+        android:summary="@string/preference_els_tone_summary"
+        android:entries="@array/preference_els_adjust_entries"
+        android:entryValues="@array/preference_els_adjust_values"
+        android:defaultValue="0"
         />
 
     <ListPreference
