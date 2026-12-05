@@ -48,11 +48,18 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   held-back frames are flushed when recording stops.
 - Settings > Video > ELS stabilization (on by default), and a one-tap button on the camera
   screen. Corner marks on the preview show the recorded area. The HUD's third line shows
-  tracking status, points, analysis time, and "at edge" when the margin limits the correction.
+  tracking status, points, analysis time, "N late" if the analysis fell behind, and "at edge"
+  when the margin limits the correction.
 - Not stabilized: the live preview (comes with the preview work), 4K (frames too large to
   hold), high-speed video, and when the camera's own video stabilization is on.
 - Unit tests (app/src/test/.../ElsStabilizationTest) check it on synthetic shaky footage
   with known motion; CI runs them after building the APK.
+- Frame rate (first 12C test: very good stabilization, but about 21 fps): the GL thread no
+  longer waits for anything. The grey copy comes back through OpenGL ES 3 pixel buffers with
+  a fence (OpenGL ES 2 phones still read it back directly), the analysis always takes the
+  newest finished copy, and if it falls behind, the oldest frame is recorded with the motion
+  known so far instead of waiting. One more stored frame covers the readback delay (7 at 2K).
+  The HUD shows "N late" if frames had to go out before their lookahead was ready.
 - Phase 6 gives each mesh row its own rotation (rolling shutter) and adds horizon lock.
 
 ## Redmi 12C findings (capability report, Dec 2026)

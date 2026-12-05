@@ -453,13 +453,14 @@ public abstract class CameraController {
         public final int tracking_points; // background points agreeing on the camera's motion
         public final float analysis_ms; // time to analyse a frame, or -1 if not known
         public final float correction_used; // 1 unless the frame's edge is limiting the correction
+        public final long late_frames; // frames recorded before their lookahead was ready
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms) {
-            this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f);
+            this(capture_width, capture_height, output_width, output_height, fps, dropped_frames, process_ms, false, 0, 0, -1.0f, 1.0f, 0);
         }
 
         public ElsStatus(int capture_width, int capture_height, int output_width, int output_height, float fps, long dropped_frames, float process_ms,
-                         boolean stabilizing, int tracking_status, int tracking_points, float analysis_ms, float correction_used) {
+                         boolean stabilizing, int tracking_status, int tracking_points, float analysis_ms, float correction_used, long late_frames) {
             this.capture_width = capture_width;
             this.capture_height = capture_height;
             this.output_width = output_width;
@@ -472,6 +473,7 @@ public abstract class CameraController {
             this.tracking_points = tracking_points;
             this.analysis_ms = analysis_ms;
             this.correction_used = correction_used;
+            this.late_frames = late_frames;
         }
     }
 

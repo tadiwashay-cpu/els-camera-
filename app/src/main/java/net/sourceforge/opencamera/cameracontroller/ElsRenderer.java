@@ -10,6 +10,7 @@ import android.opengl.EGLExt;
 import android.opengl.EGLSurface;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
+import android.opengl.GLES30;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Process;
@@ -98,7 +99,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     /** Whether frames of this size fit in the memory for stabilization (they don't for 4K). */
     public static boolean canStabilizeSize(int width, int height) {
-        return 3L * 4L * width * height <= FRAME_MEMORY_BUDGET;
+        return (1L + EXTRA_SLOTS) * 4L * width * height <= FRAME_MEMORY_BUDGET;
     }
 
     // not defined in EGL14: EGL_RECORDABLE_ANDROID tells EGL the surface feeds a video encoder
@@ -246,9 +247,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // stabilization settings
     private static final int ANALYSIS_WIDTH = 640; // must be a multiple of 4
-    private static final long FRAME_MEMORY_BUDGET = 90L * 1024L * 1024L; // GPU memory for stored frames
+    private static final long FRAME_MEMORY_BUDGET = 104L * 1024L * 1024L; // GPU memory for stored frames (7 at 2560x1440)
     private static final double LOOKAHEAD_SECONDS = 0.15;
-    private static final int MAX_PENDING_ANALYSES = 2;
+    /** Stored frames beyond the lookahead: the frame arriving, the frame whose grey copy is on its
+     *  way back from the GPU, and the frame being analysed.
+     */
+    private static final int EXTRA_SLOTS = 3;
+    /** One frame analysed at a time: a frame waiting behind another would only arrive later, and
+     *  the newest frame is the one worth analysing.
+     */
+    private static final int MAX_PENDING_ANALYSES = 1;
+    private static final int READBACK_BUFFERS = 3; // OpenGL ES 3 pixel buffers for the grey copies
 
     private static final float[] POSITIONS = {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f};
     private static final float[] TEXCOORDS = {0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f};
@@ -308,7 +317,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private long[] ringTimestamp;
     private int analysisWidth, analysisHeight;
     private int analysisTexture = 0, analysisFramebuffer = 0;
-    private ByteBuffer analysisPixels;
+    private ByteBuffer analysisPixels; // OpenGL ES 2 only
+    /** With OpenGL ES 3 the grey copies come back through pixel buffers: the GPU fills one while
+     *  the GL thread carries on, and a fence says when it's done. Reading the pixels straight
+     *  back (OpenGL ES 2) makes the GL thread wait for the GPU to finish everything queued.
+     */
+    private boolean gles3 = false;
+    private int[] readbackBuffers; // null unless OpenGL ES 3
+    private long[] readbackFences; // 0 once signalled
+    private int[] readbackFrame; // frame index in each buffer, or -1 if free
+    private int lastPostedIndex = -1; // last frame sent for analysis
     private FloatBuffer meshPositionBuffer, meshTexCoordBuffer;
     private ShortBuffer meshIndexBuffer;
     private float[] meshTexCoords;
@@ -322,8 +340,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private ElsMotionEstimator estimator; // only used on the analysis thread
     private int lastAnalysedIndex = -1; // only used on the analysis thread
     private final AtomicInteger pendingAnalyses = new AtomicInteger(0);
-    /** Analysis results on their way to the GL thread. The GL thread normally gets them through a
-     *  posted message, but can also wait on this queue when it needs a result before it can go on.
+    /** Analysis results on their way to the GL thread, which picks them up when a posted message
+     *  says one is ready, or when it needs them before going on (it never waits for them).
      */
     private final java.util.concurrent.LinkedBlockingQueue<Motion> motions = new java.util.concurrent.LinkedBlockingQueue<>();
     private boolean outputStopped = false; // after flush(): the recorder is stopping, draw nothing more
@@ -346,6 +364,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile float analysisMs = -1.0f;
     private volatile float correctionFraction = 1.0f;
     private volatile int lookaheadFrames = 0;
+    private volatile long lateFrames = 0; // recorded before their lookahead was complete
 
     /** Converts the value stored in the preference to a mode. */
     public static int modeFromPref(String value) {
@@ -623,6 +642,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return lookaheadFrames;
     }
 
+    /** Frames recorded before the analysis of the frames after them was ready (so they were
+     *  smoothed with less lookahead), since stabilization started. Should stay near 0.
+     */
+    public long getLateFrames() {
+        return lateFrames;
+    }
+
     /** Stops processing and frees everything. Safe to call more than once. */
     public void release() {
         if( released )
@@ -665,24 +691,33 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( !EGL14.eglInitialize(display, version, 0, version, 1) )
             throw new RuntimeException("eglInitialize failed");
 
-        int[] configAttribs = {
-                EGL14.EGL_RED_SIZE, 8,
-                EGL14.EGL_GREEN_SIZE, 8,
-                EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_ALPHA_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                EGL_RECORDABLE_ANDROID, 1,
-                EGL14.EGL_NONE
-        };
-        EGLConfig[] configs = new EGLConfig[1];
-        int[] numConfigs = new int[1];
-        if( !EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0 )
-            throw new RuntimeException("no suitable EGL config");
-        EGLConfig config = configs[0];
-
-        int[] contextAttribs = {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE};
-        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, contextAttribs, 0);
-        if( context == null || context == EGL14.EGL_NO_CONTEXT )
+        // OpenGL ES 3 if we can get it (for reading frames back without stalling), else 2; the
+        // shaders are the same for both
+        EGLConfig config = null;
+        context = EGL14.EGL_NO_CONTEXT;
+        for(int glVersion = 3; glVersion >= 2 && context == EGL14.EGL_NO_CONTEXT; glVersion--) {
+            int[] configAttribs = {
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, glVersion == 3 ? EGLExt.EGL_OPENGL_ES3_BIT_KHR : EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL_RECORDABLE_ANDROID, 1,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] configs = new EGLConfig[1];
+            int[] numConfigs = new int[1];
+            if( !EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] <= 0 )
+                continue;
+            int[] contextAttribs = {EGL14.EGL_CONTEXT_CLIENT_VERSION, glVersion, EGL14.EGL_NONE};
+            EGLContext candidate = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, contextAttribs, 0);
+            if( candidate != null && candidate != EGL14.EGL_NO_CONTEXT ) {
+                context = candidate;
+                config = configs[0];
+                gles3 = glVersion == 3;
+            }
+        }
+        if( context == EGL14.EGL_NO_CONTEXT )
             throw new RuntimeException("eglCreateContext failed");
 
         int[] surfaceAttribs = {EGL14.EGL_NONE};
@@ -838,14 +873,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( frameRate <= 0 || frameRate > 240 )
             frameRate = 30;
 
-        // stored frames: enough for the lookahead plus the frame arriving and the frame being
-        // drawn, within the memory budget
+        // stored frames: enough for the lookahead plus the frames still on their way through the
+        // analysis, within the memory budget
         long frameBytes = 4L * inW * inH;
         int wantLookahead = Math.max(2, (int)Math.round(frameRate * LOOKAHEAD_SECONDS));
-        int slots = (int)Math.min(wantLookahead + 2, FRAME_MEMORY_BUDGET / frameBytes);
-        if( slots < 3 || !canStabilizeSize(inW, inH) )
+        int slots = (int)Math.min(wantLookahead + EXTRA_SLOTS, FRAME_MEMORY_BUDGET / frameBytes);
+        if( slots < 1 + EXTRA_SLOTS || !canStabilizeSize(inW, inH) )
             throw new RuntimeException("frames too large to store: " + inW + " x " + inH);
-        int lookahead = slots - 2;
+        int lookahead = slots - EXTRA_SLOTS;
 
         warp = new ElsWarp(inW, inH, focalNorm, cropZoom);
         if( !warp.fits(ElsMath.identity()) )
@@ -906,7 +941,23 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         analysisFramebuffer = ids[0];
         makeRenderTarget(analysisTexture, analysisFramebuffer, analysisWidth / 4, analysisHeight, GLES20.GL_NEAREST);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-        analysisPixels = ByteBuffer.allocateDirect(analysisWidth * analysisHeight).order(ByteOrder.nativeOrder());
+        if( gles3 ) {
+            readbackBuffers = new int[READBACK_BUFFERS];
+            readbackFences = new long[READBACK_BUFFERS];
+            readbackFrame = new int[READBACK_BUFFERS];
+            GLES30.glGenBuffers(READBACK_BUFFERS, readbackBuffers, 0);
+            for(int i = 0; i < READBACK_BUFFERS; i++) {
+                readbackFrame[i] = -1;
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, readbackBuffers[i]);
+                GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, analysisWidth * analysisHeight, null, GLES30.GL_STREAM_READ);
+            }
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+        }
+        else {
+            analysisPixels = ByteBuffer.allocateDirect(analysisWidth * analysisHeight).order(ByteOrder.nativeOrder());
+        }
+        lastPostedIndex = -1;
+        lateFrames = 0;
         lumaPool.clear();
         for(int i = 0; i < MAX_PENDING_ANALYSES + 1; i++)
             lumaPool.offer(new byte[analysisWidth * analysisHeight]);
@@ -929,8 +980,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         pendingAnalyses.set(0);
         motions.clear();
         outputStopped = false;
-        // normal priority: heavy CPU work that mustn't take time from the UI or the GL thread
-        analysisThread = new HandlerThread("ElsAnalysis", Process.THREAD_PRIORITY_DEFAULT);
+        // display priority, like the GL thread: if the analysis falls behind, frames are recorded
+        // with less lookahead, and a busy high-priority thread is kept on the fast cores
+        analysisThread = new HandlerThread("ElsAnalysis", Process.THREAD_PRIORITY_DISPLAY);
         analysisThread.start();
         analysisHandler = new Handler(analysisThread.getLooper());
 
@@ -940,6 +992,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         stabilizing = true;
         lookaheadFrames = lookahead;
         Log.d(TAG, "stabilization on: " + slots + " stored frames, lookahead " + lookahead + ", analysis " + analysisWidth + " x " + analysisHeight
+                + (gles3 ? ", async readback" : ", sync readback")
                 + ", focal " + focalNorm + ", crop " + cropZoom);
     }
 
@@ -1004,32 +1057,20 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if( outputStopped )
                 return; // the recorder is stopping
             checkClock(timestamp);
+            // grey copies the GPU has finished go to the analysis (frees their buffers too)
+            pumpReadbacks();
             int slot = freeSlot();
             if( slot < 0 ) {
-                // the analysis is behind: give a pending result a moment to arrive, so the frame
-                // gets its full lookahead
-                long deadline = System.nanoTime() + 15000000L;
-                while( slot < 0 && pendingAnalyses.get() > 0 && System.nanoTime() < deadline ) {
-                    Motion motion = null;
-                    try {
-                        motion = motions.poll(5, TimeUnit.MILLISECONDS);
-                    }
-                    catch(InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                    if( motion != null ) {
-                        applyMotion(motion);
-                        drainMotions();
-                        tryOutput();
-                        slot = freeSlot();
-                    }
-                }
-            }
-            if( slot < 0 ) {
-                // still behind: record the oldest frame now with what we know
-                outputFrame(nextOutputIndex);
+                // the analysis is behind. Never wait for it here: while this thread waits, camera
+                // frames are lost. Record the oldest frame now with the motion we know so far.
+                drainMotions();
+                tryOutput();
                 slot = freeSlot();
+                if( slot < 0 ) {
+                    lateFrames++;
+                    outputFrame(nextOutputIndex);
+                    slot = freeSlot();
+                }
                 if( slot < 0 ) {
                     Log.e(TAG, "no free slot for a frame");
                     return;
@@ -1050,37 +1091,31 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             ringFrame[slot] = index;
             ringTimestamp[slot] = timestamp;
 
-            // the small grey copy, unless the analysis thread is still busy
-            if( pendingAnalyses.get() < MAX_PENDING_ANALYSES ) {
-                final byte[] luma = lumaPool.poll();
-                if( luma != null ) {
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebuffer);
-                    GLES20.glViewport(0, 0, analysisWidth / 4, analysisHeight);
-                    GLES20.glUseProgram(analysisProgram);
-                    GLES20.glUniform1i(anTexLoc, 0);
-                    GLES20.glUniformMatrix4fv(anTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
-                    GLES20.glUniformMatrix4fv(anFrameMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
-                    GLES20.glUniform2f(anSizeLoc, analysisWidth, analysisHeight);
-                    GLES20.glUniform2f(anTapLoc, 0.25f / analysisWidth, 0.25f / analysisHeight);
-                    drawQuad(anPositionLoc, anTexCoordLoc);
-                    analysisPixels.position(0);
-                    GLES20.glReadPixels(0, 0, analysisWidth / 4, analysisHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, analysisPixels);
-                    // GL rows run bottom to top; the estimator wants the top row first
-                    for(int row = 0; row < analysisHeight; row++) {
-                        analysisPixels.position(row * analysisWidth);
-                        analysisPixels.get(luma, (analysisHeight - 1 - row) * analysisWidth, analysisWidth);
-                    }
-                    pendingAnalyses.incrementAndGet();
-                    final int frameIndex = index;
-                    boolean posted = analysisHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            analyse(frameIndex, luma);
+            // the small grey copy, unless there's nowhere to put it
+            if( gles3 ? hasReadbackBuffer() : pendingAnalyses.get() < MAX_PENDING_ANALYSES ) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebuffer);
+                GLES20.glViewport(0, 0, analysisWidth / 4, analysisHeight);
+                GLES20.glUseProgram(analysisProgram);
+                GLES20.glUniform1i(anTexLoc, 0);
+                GLES20.glUniformMatrix4fv(anTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
+                GLES20.glUniformMatrix4fv(anFrameMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+                GLES20.glUniform2f(anSizeLoc, analysisWidth, analysisHeight);
+                GLES20.glUniform2f(anTapLoc, 0.25f / analysisWidth, 0.25f / analysisHeight);
+                drawQuad(anPositionLoc, anTexCoordLoc);
+                if( gles3 ) {
+                    startReadback(index);
+                }
+                else {
+                    final byte[] luma = lumaPool.poll();
+                    if( luma != null ) {
+                        analysisPixels.position(0);
+                        GLES20.glReadPixels(0, 0, analysisWidth / 4, analysisHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, analysisPixels);
+                        // GL rows run bottom to top; the estimator wants the top row first
+                        for(int row = 0; row < analysisHeight; row++) {
+                            analysisPixels.position(row * analysisWidth);
+                            analysisPixels.get(luma, (analysisHeight - 1 - row) * analysisWidth, analysisWidth);
                         }
-                    });
-                    if( !posted ) {
-                        pendingAnalyses.decrementAndGet();
-                        lumaPool.offer(luma);
+                        postAnalysis(index, luma);
                     }
                 }
             }
@@ -1092,6 +1127,128 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
         }
         tryOutput();
+    }
+
+    /** Sends a grey copy to the analysis thread. */
+    private void postAnalysis(final int frameIndex, final byte[] luma) {
+        pendingAnalyses.incrementAndGet();
+        lastPostedIndex = frameIndex;
+        boolean posted = analysisHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                analyse(frameIndex, luma);
+            }
+        });
+        if( !posted ) {
+            pendingAnalyses.decrementAndGet();
+            lumaPool.offer(luma);
+        }
+    }
+
+    /** OpenGL ES 3: whether a pixel buffer is free for a new grey copy, freeing a finished copy
+     *  that's waiting for the analysis if need be (the new frame is the better one to analyse).
+     */
+    private boolean hasReadbackBuffer() {
+        int oldestDone = -1;
+        for(int i = 0; i < READBACK_BUFFERS; i++) {
+            if( readbackFrame[i] < 0 )
+                return true;
+            if( readbackFences[i] == 0 && (oldestDone < 0 || readbackFrame[i] < readbackFrame[oldestDone]) )
+                oldestDone = i;
+        }
+        if( oldestDone < 0 )
+            return false; // all still being filled by the GPU
+        readbackFrame[oldestDone] = -1;
+        return true;
+    }
+
+    /** OpenGL ES 3: starts copying the analysis framebuffer (bound) into a free pixel buffer. */
+    private void startReadback(int frameIndex) {
+        int b = -1;
+        for(int i = 0; i < READBACK_BUFFERS && b < 0; i++) {
+            if( readbackFrame[i] < 0 )
+                b = i;
+        }
+        if( b < 0 )
+            return;
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, readbackBuffers[b]);
+        GLES30.glReadPixels(0, 0, analysisWidth / 4, analysisHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0);
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+        long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if( fence == 0 ) {
+            Log.e(TAG, "glFenceSync failed");
+            return;
+        }
+        readbackFences[b] = fence;
+        readbackFrame[b] = frameIndex;
+        GLES20.glFlush(); // so the fence gets signalled without waiting for the next swap
+    }
+
+    /** OpenGL ES 3: checks (without waiting) which grey copies the GPU has finished, and if the
+     *  analysis thread is free, sends it the newest. Older finished copies are dropped: the
+     *  newest frame is the one worth analysing.
+     */
+    private void pumpReadbacks() {
+        if( readbackBuffers == null )
+            return;
+        int newest = -1;
+        for(int i = 0; i < READBACK_BUFFERS; i++) {
+            if( readbackFrame[i] < 0 )
+                continue;
+            if( readbackFences[i] != 0 ) {
+                int result = GLES30.glClientWaitSync(readbackFences[i], 0, 0);
+                if( result == GLES30.GL_TIMEOUT_EXPIRED )
+                    continue; // still being filled
+                GLES30.glDeleteSync(readbackFences[i]);
+                readbackFences[i] = 0;
+                if( result == GLES30.GL_WAIT_FAILED ) {
+                    Log.e(TAG, "glClientWaitSync failed");
+                    readbackFrame[i] = -1;
+                    continue;
+                }
+            }
+            if( readbackFrame[i] <= lastPostedIndex ) {
+                readbackFrame[i] = -1; // older than a frame already analysed
+                continue;
+            }
+            if( newest < 0 || readbackFrame[i] > readbackFrame[newest] ) {
+                if( newest >= 0 )
+                    readbackFrame[newest] = -1;
+                newest = i;
+            }
+            else {
+                readbackFrame[i] = -1;
+            }
+        }
+        if( newest < 0 || pendingAnalyses.get() >= MAX_PENDING_ANALYSES )
+            return; // keep the newest until the analysis thread is free
+        byte[] luma = lumaPool.poll();
+        if( luma == null )
+            return;
+        int frameIndex = readbackFrame[newest];
+        readbackFrame[newest] = -1;
+        int size = analysisWidth * analysisHeight;
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, readbackBuffers[newest]);
+        java.nio.Buffer mapped = GLES30.glMapBufferRange(GLES30.GL_PIXEL_PACK_BUFFER, 0, size, GLES30.GL_MAP_READ_BIT);
+        boolean ok = mapped instanceof ByteBuffer;
+        if( ok ) {
+            ByteBuffer pixels = (ByteBuffer)mapped;
+            // GL rows run bottom to top; the estimator wants the top row first
+            for(int row = 0; row < analysisHeight; row++) {
+                pixels.position(row * analysisWidth);
+                pixels.get(luma, (analysisHeight - 1 - row) * analysisWidth, analysisWidth);
+            }
+        }
+        if( mapped != null && !GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER) )
+            ok = false; // contents were lost (rare)
+        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0);
+        if( ok ) {
+            postAnalysis(frameIndex, luma);
+        }
+        else {
+            Log.e(TAG, "failed to read the grey copy back");
+            lumaPool.offer(luma);
+        }
     }
 
     /** On the analysis thread: estimates the motion for a frame and hands it to the GL thread. */
@@ -1131,6 +1288,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             return;
         drainMotions();
         tryOutput();
+        if( !outputStopped )
+            pumpReadbacks(); // the analysis thread is free: give it the newest grey copy
     }
 
     private void drainMotions() {
@@ -1268,6 +1427,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( analysisTexture != 0 ) {
             GLES20.glDeleteTextures(1, new int[]{analysisTexture}, 0);
             analysisTexture = 0;
+        }
+        if( readbackBuffers != null ) {
+            for(int i = 0; i < READBACK_BUFFERS; i++) {
+                if( readbackFences[i] != 0 )
+                    GLES30.glDeleteSync(readbackFences[i]);
+            }
+            GLES30.glDeleteBuffers(READBACK_BUFFERS, readbackBuffers, 0);
+            readbackBuffers = null;
+            readbackFences = null;
+            readbackFrame = null;
         }
         if( analysisThread != null ) {
             analysisThread.quitSafely();

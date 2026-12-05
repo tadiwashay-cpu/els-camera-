@@ -528,6 +528,7 @@ public class ElsMotionEstimator {
         }
         if( used < 3 )
             return null;
+        double[] ju = new double[3], jv = new double[3];
         for(int iter = 0; iter < 4; iter++) {
             double[] m = ElsMath.toMatrix(r);
             double[] h = new double[9];
@@ -546,16 +547,16 @@ public class ElsMotionEstimator {
                 double eu = u - qx[i], ev = v - qy[i];
                 double e = Math.sqrt(eu * eu + ev * ev);
                 double weight = e < 1.0 ? 1.0 : 1.0 / e; // Huber with k = 1 pixel
-                // derivatives of X, Y, Z with respect to omega, for X' = exp(omega) X ~ X + omega x X
-                double[] dX = {0.0, Z, -Y};
-                double[] dY = {-Z, 0.0, X};
-                double[] dZ = {Y, -X, 0.0};
-                double iz = 1.0 / Z;
-                double[] ju = new double[3], jv = new double[3];
-                for(int c = 0; c < 3; c++) {
-                    ju[c] = focal * (dX[c] * Z - X * dZ[c]) * iz * iz;
-                    jv[c] = focal * (dY[c] * Z - Y * dZ[c]) * iz * iz;
-                }
+                // derivatives of X, Y, Z with respect to omega, for X' = exp(omega) X ~ X + omega x X:
+                // dX = (0, Z, -Y), dY = (-Z, 0, X), dZ = (Y, -X, 0). Written out, as this runs for
+                // every point and allocating here would keep the garbage collector busy.
+                double f = focal / (Z * Z);
+                ju[0] = f * (-X * Y);
+                ju[1] = f * (Z * Z + X * X);
+                ju[2] = f * (-Y * Z);
+                jv[0] = f * (-Z * Z - Y * Y);
+                jv[1] = f * (X * Y);
+                jv[2] = f * (X * Z);
                 for(int row = 0; row < 3; row++) {
                     for(int col = 0; col < 3; col++)
                         h[row * 3 + col] += weight * (ju[row] * ju[col] + jv[row] * jv[col]);

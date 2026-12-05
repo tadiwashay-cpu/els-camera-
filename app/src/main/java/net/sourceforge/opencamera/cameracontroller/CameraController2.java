@@ -1681,7 +1681,7 @@ public class CameraController2 extends CameraController {
             return new ElsStatus(renderer.getInputWidth(), renderer.getInputHeight(), renderer.getWidth(), renderer.getHeight(),
                     meter.getFps(), meter.getDroppedFrames(), meter.getProcessMs(),
                     renderer.isStabilizing(), renderer.getTrackingStatus(), renderer.getTrackingPoints(),
-                    renderer.getAnalysisMs(), renderer.getCorrectionFraction());
+                    renderer.getAnalysisMs(), renderer.getCorrectionFraction(), renderer.getLateFrames());
         }
         return new ElsStatus(0, 0, 0, 0, els_camera_meter.getFps(), els_camera_meter.getDroppedFrames(), -1.0f);
     }
