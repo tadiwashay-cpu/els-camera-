@@ -37,10 +37,12 @@ import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
 import net.sourceforge.opencamera.MainActivity;
+import net.sourceforge.opencamera.MyApplicationInterface;
 import net.sourceforge.opencamera.MyDebug;
 import net.sourceforge.opencamera.PreferenceKeys;
 import net.sourceforge.opencamera.R;
@@ -49,15 +51,16 @@ import net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator;
 import net.sourceforge.opencamera.cameracontroller.ElsRenderer;
 import net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode;
 import net.sourceforge.opencamera.preview.Preview;
-import net.sourceforge.opencamera.preview.VideoProfile;
 
-/** ELS camera screen: the iPhone-style controls drawn over the camera preview.
+/** ELS camera screen: simple, clean controls drawn over the camera preview.
  *
- *  - Top bar: flash, the ELS mode pill (or the recording time), the output pill.
- *  - Over the preview: the stability meter while recording, and the zoom pills.
- *  - Bottom: ELS mode chips (video), the VIDEO / PHOTO / PRO strip, and the gallery, shutter
+ *  - Top bar (black): flash, the active feature (ELS mode, HDR, time-lapse...) or the recording
+ *    time, and the menu button.
+ *  - Menu (drops down from the top): video resolution or photo timer, then round buttons for
+ *    Settings, Stabilise, Gridlines, Timer and the ELS controls sheet.
+ *  - Bottom (black): zoom pills, the Video / Photo / Pro / More strip, and the gallery, shutter
  *    and switch-camera row (pause and snapshot while recording).
- *  - The controls sheet (tap the output pill, or long-press the ELS pill).
+ *  - More: the extra photo and video features (HDR, Night, Panorama, Time-lapse...).
  *
  *  The app's original on-screen buttons are still created and laid out (other code positions
  *  things relative to them), but are kept invisible, so they are neither drawn nor touchable.
@@ -73,6 +76,7 @@ public class ElsCameraUI {
     private static final int CARD_BG = 0xFF2C2C2E;
     private static final int DIVIDER = 0xFF3A3A3C;
     private static final int GREY_TEXT = 0xFFAEAEB2;
+    private static final int ROUND_BTN = 0xFF2A2A2C;
     private static final int TICK_MS = 250;
 
     /** The original on-screen buttons, replaced by this screen. */
@@ -86,11 +90,13 @@ public class ElsCameraUI {
             R.id.preview_shots
     };
 
-    // ELS mode chips, in the order shown; -1 is "Off"
+    // ELS stabilization modes, in the order shown; -1 is "Off"
     private static final int [] CHIP_MODES = {
             -1, ElsStabilizeMode.AUTO, ElsStabilizeMode.STANDARD, ElsStabilizeMode.WALK,
             ElsStabilizeMode.PAN, ElsStabilizeMode.SUPER_STEADY, ElsStabilizeMode.LOCK
     };
+
+    private static final String [] TIMER_VALUES = {"0", "3", "10"};
 
     private final MainActivity main_activity;
     private final float dp;
@@ -104,14 +110,13 @@ public class ElsCameraUI {
     private LinearLayout rec_pill;
     private View rec_dot;
     private TextView rec_time;
-    private TextView res_pill;
+    private ImageView menu_button;
     private LinearLayout stability;
     private final View [] stability_bars = new View[5];
     private LinearLayout bottom;
     private LinearLayout zoom_row;
-    private HorizontalScrollView chips_scroll;
-    private LinearLayout chips;
     private LinearLayout mode_strip;
+    private HorizontalScrollView mode_scroll;
     private FrameLayout thumb_frame;
     private ImageView thumb;
     private ImageView pause_button;
@@ -119,18 +124,26 @@ public class ElsCameraUI {
     private ImageView switch_button;
     private ImageView snapshot_button;
 
+    // the menu that drops down from the top
+    private FrameLayout menu;
+    private LinearLayout menu_panel;
+    private boolean menu_open;
+
+    // the More features panel
+    private FrameLayout more;
+    private LinearLayout more_panel;
+    private boolean more_open;
+
     private FrameLayout sheet;
     private LinearLayout sheet_panel;
     private LinearLayout sheet_content;
     private boolean sheet_open;
     private boolean sheet_needs_reopen; // a camera setting changed in the sheet
-    private OnBackPressedCallback sheet_back_callback;
+    private OnBackPressedCallback back_callback;
 
     // last shown state, so views are only touched when something changes
-    private String chips_key, modes_key, zoom_key, flash_key, res_key, pill_key;
+    private String modes_key, zoom_key, flash_key, pill_key;
     private Bitmap last_thumb;
-    private long res_check_time;
-    private String res_text = "";
     private int insets_top, insets_bottom;
 
     private final Runnable tick = new Runnable() {
@@ -152,6 +165,10 @@ public class ElsCameraUI {
         return (int)(v * dp + 0.5f);
     }
 
+    private String str(int id) {
+        return main_activity.getString(id);
+    }
+
     // ---------------------------------------------------------------- building the screen
 
     /** Call once, after the activity's layout is set. */
@@ -168,6 +185,8 @@ public class ElsCameraUI {
         buildTopBar();
         buildStabilityMeter();
         buildBottom();
+        buildMore();
+        buildMenu();
         buildSheet();
 
         overlay.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
@@ -201,19 +220,29 @@ public class ElsCameraUI {
             }
         });
 
-        sheet_back_callback = new OnBackPressedCallback(false) {
+        back_callback = new OnBackPressedCallback(false) {
             @Override
             public void handleOnBackPressed() {
-                closeSheet();
+                if( sheet_open )
+                    closeSheet();
+                else if( menu_open )
+                    closeMenu();
+                else if( more_open )
+                    closeMore();
+                updateBackCallback();
             }
         };
-        main_activity.getOnBackPressedDispatcher().addCallback(main_activity, sheet_back_callback);
+        main_activity.getOnBackPressedDispatcher().addCallback(main_activity, back_callback);
+    }
+
+    private void updateBackCallback() {
+        if( back_callback != null )
+            back_callback.setEnabled(sheet_open || menu_open || more_open);
     }
 
     public void onResume() {
         resumed = true;
-        chips_key = modes_key = zoom_key = flash_key = res_key = pill_key = null;
-        res_check_time = 0;
+        modes_key = zoom_key = flash_key = pill_key = null;
         handler.removeCallbacks(tick);
         handler.post(tick);
     }
@@ -223,16 +252,22 @@ public class ElsCameraUI {
         handler.removeCallbacks(tick);
         if( sheet_open )
             closeSheet();
+        if( menu_open )
+            closeMenu();
+        if( more_open )
+            closeMore();
     }
 
     private void applyInsets() {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams)top_bar.getLayoutParams();
-        lp.topMargin = insets_top;
+        lp.height = insets_top + dp(56);
         top_bar.setLayoutParams(lp);
+        top_bar.setPadding(dp(12), insets_top, dp(12), 0);
         lp = (FrameLayout.LayoutParams)stability.getLayoutParams();
         lp.topMargin = insets_top + dp(56 + 12);
         stability.setLayoutParams(lp);
         bottom.setPadding(0, 0, 0, insets_bottom);
+        menu_panel.setPadding(dp(20), insets_top + dp(14), dp(20), dp(22));
         sheet_panel.setPadding(dp(18), dp(10), dp(18), dp(24) + insets_bottom);
     }
 
@@ -271,13 +306,13 @@ public class ElsCameraUI {
 
     private void buildTopBar() {
         top_bar = new FrameLayout(main_activity);
-        top_bar.setBackgroundColor(0x8C000000);
+        top_bar.setBackgroundColor(Color.BLACK);
         top_bar.setClickable(true); // taps on the bar don't reach the camera below
-        top_bar.setPadding(dp(16), 0, dp(16), 0);
+        top_bar.setPadding(dp(12), 0, dp(12), 0);
         overlay.addView(top_bar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56), Gravity.TOP));
 
-        flash_button = circleIcon(R.drawable.flash_off, 36, 8, 0x1FFFFFFF);
-        flash_button.setContentDescription(main_activity.getString(R.string.flash_mode));
+        flash_button = circleIcon(R.drawable.flash_off, 44, 10, Color.TRANSPARENT);
+        flash_button.setContentDescription(str(R.string.flash_mode));
         flash_button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -286,19 +321,20 @@ public class ElsCameraUI {
                 refresh();
             }
         });
-        top_bar.addView(flash_button, new FrameLayout.LayoutParams(dp(36), dp(36), Gravity.START | Gravity.CENTER_VERTICAL));
+        top_bar.addView(flash_button, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.START | Gravity.CENTER_VERTICAL));
 
+        // the active feature: ELS mode in video, HDR / Night etc in photo. Tap to change or clear.
         els_pill = label("", 13, true, GOLD);
-        els_pill.setLetterSpacing(0.03f);
+        els_pill.setLetterSpacing(0.04f);
         els_pill.setGravity(Gravity.CENTER_VERTICAL);
-        els_pill.setPadding(dp(14), 0, dp(14), 0);
-        els_pill.setCompoundDrawablePadding(dp(7));
+        els_pill.setPadding(dp(12), 0, dp(12), 0);
+        els_pill.setCompoundDrawablePadding(dp(6));
         els_pill.setClickable(true);
-        els_pill.setContentDescription(main_activity.getString(R.string.els_ui_change_els_mode));
+        els_pill.setContentDescription(str(R.string.els_ui_change_els_mode));
         els_pill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                cycleElsMode();
+                clickedFeaturePill();
             }
         });
         els_pill.setOnLongClickListener(new View.OnLongClickListener() {
@@ -308,7 +344,7 @@ public class ElsCameraUI {
                 return true;
             }
         });
-        top_bar.addView(els_pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32), Gravity.CENTER));
+        top_bar.addView(els_pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), Gravity.CENTER));
 
         rec_pill = new LinearLayout(main_activity);
         rec_pill.setOrientation(LinearLayout.HORIZONTAL);
@@ -326,20 +362,18 @@ public class ElsCameraUI {
         rec_pill.setVisibility(View.GONE);
         top_bar.addView(rec_pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
-        res_pill = label("", 12, true, Color.WHITE);
-        res_pill.setLetterSpacing(0.03f);
-        res_pill.setGravity(Gravity.CENTER);
-        res_pill.setPadding(dp(10), 0, dp(10), 0);
-        res_pill.setBackground(round(0x1FFFFFFF, dp(16)));
-        res_pill.setClickable(true);
-        res_pill.setContentDescription(main_activity.getString(R.string.els_ui_controls_title));
-        res_pill.setOnClickListener(new View.OnClickListener() {
+        menu_button = circleIcon(R.drawable.els_ic_menu, 44, 11, Color.TRANSPARENT);
+        menu_button.setContentDescription(str(R.string.els_ui_menu));
+        menu_button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openSheet();
+                if( menu_open )
+                    closeMenu();
+                else
+                    openMenu();
             }
         });
-        top_bar.addView(res_pill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32), Gravity.END | Gravity.CENTER_VERTICAL));
+        top_bar.addView(menu_button, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.CENTER_VERTICAL));
     }
 
     private void buildStabilityMeter() {
@@ -348,7 +382,7 @@ public class ElsCameraUI {
         stability.setGravity(Gravity.END);
         stability.setPadding(dp(9), dp(7), dp(9), dp(7));
         stability.setBackground(round(0x8C000000, dp(8)));
-        TextView t = label(main_activity.getString(R.string.els_ui_stability), 10, true, 0xFFD1D1D6);
+        TextView t = label(str(R.string.els_ui_stability), 10, true, 0xFFD1D1D6);
         t.setLetterSpacing(0.05f);
         stability.addView(t);
         LinearLayout bars = new LinearLayout(main_activity);
@@ -380,57 +414,50 @@ public class ElsCameraUI {
         // zoom pills, over the preview
         zoom_row = new LinearLayout(main_activity);
         zoom_row.setOrientation(LinearLayout.HORIZONTAL);
-        zoom_row.setPadding(dp(4), dp(4), dp(4), dp(4));
-        zoom_row.setBackground(round(0x73000000, dp(24)));
+        zoom_row.setPadding(dp(3), dp(3), dp(3), dp(3));
+        zoom_row.setBackground(round(0x59000000, dp(22)));
         LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         zlp.gravity = Gravity.CENTER_HORIZONTAL;
-        zlp.bottomMargin = dp(12);
+        zlp.bottomMargin = dp(10);
         bottom.addView(zoom_row, zlp);
 
-        LinearLayout panel = new LinearLayout(main_activity);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(0xB3000000);
-        panel.setClickable(true); // taps on the panel don't focus the camera below
-        bottom.addView(panel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // ELS mode chips (video)
-        chips_scroll = new HorizontalScrollView(main_activity);
-        chips_scroll.setHorizontalScrollBarEnabled(false);
-        chips_scroll.setFillViewport(true);
-        chips = new LinearLayout(main_activity);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER_HORIZONTAL);
-        chips.setPadding(dp(16), dp(14), dp(16), dp(6));
-        chips_scroll.addView(chips, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
-        panel.addView(chips_scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // VIDEO / PHOTO / PRO
+        // Video / Photo / Pro / More, over the bottom of the preview
+        mode_scroll = new HorizontalScrollView(main_activity);
+        mode_scroll.setHorizontalScrollBarEnabled(false);
+        mode_scroll.setFillViewport(true);
         mode_strip = new LinearLayout(main_activity);
         mode_strip.setOrientation(LinearLayout.HORIZONTAL);
         mode_strip.setGravity(Gravity.CENTER);
-        mode_strip.setPadding(0, dp(8), 0, dp(4));
-        panel.addView(mode_strip, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        mode_strip.setPadding(dp(12), dp(6), dp(12), dp(10));
+        mode_scroll.addView(mode_strip, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bottom.addView(mode_scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout panel = new LinearLayout(main_activity);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(Color.BLACK);
+        panel.setClickable(true); // taps on the panel don't focus the camera below
+        bottom.addView(panel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // gallery / shutter / switch camera
         FrameLayout row = new FrameLayout(main_activity);
-        row.setPadding(dp(34), dp(6), dp(34), dp(18));
-        panel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110)));
+        row.setPadding(dp(40), dp(16), dp(40), dp(24));
+        panel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(124)));
 
         thumb_frame = new FrameLayout(main_activity);
-        thumb_frame.setBackground(roundStroke(0xFF3B5A3F, 10, 0xD9FFFFFF, 2));
+        thumb_frame.setBackground(roundStroke(0xFF2C2C2E, 24, 0xCCFFFFFF, 1.5f));
         thumb_frame.setPadding(dp(2), dp(2), dp(2), dp(2));
         thumb = new ImageView(main_activity);
         thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
         thumb.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
+                outline.setOval(0, 0, view.getWidth(), view.getHeight());
             }
         });
         thumb.setClipToOutline(true);
         thumb_frame.addView(thumb, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         thumb_frame.setClickable(true);
-        thumb_frame.setContentDescription(main_activity.getString(R.string.gallery));
+        thumb_frame.setContentDescription(str(R.string.gallery));
         thumb_frame.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -439,8 +466,8 @@ public class ElsCameraUI {
         });
         row.addView(thumb_frame, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START | Gravity.CENTER_VERTICAL));
 
-        pause_button = circleIcon(R.drawable.ic_pause_circle_outline_white_48dp, 48, 8, 0x24FFFFFF);
-        pause_button.setContentDescription(main_activity.getString(R.string.pause_video));
+        pause_button = circleIcon(R.drawable.ic_pause_circle_outline_white_48dp, 48, 8, ROUND_BTN);
+        pause_button.setContentDescription(str(R.string.pause_video));
         pause_button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -453,32 +480,33 @@ public class ElsCameraUI {
 
         shutter = new ShutterView(main_activity);
         shutter.setClickable(true);
-        shutter.setContentDescription(main_activity.getString(R.string.take_photo));
+        shutter.setContentDescription(str(R.string.take_photo));
         shutter.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if( sheet_open )
+                if( sheet_open || menu_open )
                     return;
+                if( more_open )
+                    closeMore();
                 main_activity.clickedTakePhoto(null);
                 refresh();
             }
         });
         row.addView(shutter, new FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER));
 
-        switch_button = circleIcon(R.drawable.switch_camera, 48, 9, 0x24FFFFFF);
-        switch_button.setContentDescription(main_activity.getString(R.string.switch_to_front_camera));
+        switch_button = circleIcon(R.drawable.switch_camera, 48, 11, ROUND_BTN);
+        switch_button.setContentDescription(str(R.string.switch_to_front_camera));
         switch_button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 main_activity.clickedSwitchCamera(null);
-                zoom_key = res_key = null;
-                res_check_time = 0;
+                zoom_key = null;
             }
         });
         row.addView(switch_button, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END | Gravity.CENTER_VERTICAL));
 
-        snapshot_button = circleIcon(R.drawable.ic_photo_camera_white_48dp, 48, 10, 0x24FFFFFF);
-        snapshot_button.setContentDescription(main_activity.getString(R.string.take_photo));
+        snapshot_button = circleIcon(R.drawable.ic_photo_camera_white_48dp, 48, 11, ROUND_BTN);
+        snapshot_button.setContentDescription(str(R.string.take_photo));
         snapshot_button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -514,16 +542,16 @@ public class ElsCameraUI {
         return ElsStabilizeMode.fromPref(prefs().getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT));
     }
 
-    /** Short name of a mode for the chips and the pill. */
+    /** Short name of a mode for the pill and the menu. */
     private String shortModeName(int mode) {
         switch( mode ) {
-            case -1: return main_activity.getString(R.string.els_ui_off);
-            case ElsStabilizeMode.AUTO: return main_activity.getString(R.string.els_ui_mode_auto);
-            case ElsStabilizeMode.WALK: return main_activity.getString(R.string.els_ui_mode_walk);
-            case ElsStabilizeMode.PAN: return main_activity.getString(R.string.els_ui_mode_pan);
-            case ElsStabilizeMode.SUPER_STEADY: return main_activity.getString(R.string.els_ui_mode_steady);
-            case ElsStabilizeMode.LOCK: return main_activity.getString(R.string.els_ui_mode_lock);
-            default: return main_activity.getString(R.string.els_ui_mode_standard);
+            case -1: return str(R.string.els_ui_off);
+            case ElsStabilizeMode.AUTO: return str(R.string.els_ui_mode_auto);
+            case ElsStabilizeMode.WALK: return str(R.string.els_ui_mode_walk);
+            case ElsStabilizeMode.PAN: return str(R.string.els_ui_mode_pan);
+            case ElsStabilizeMode.SUPER_STEADY: return str(R.string.els_ui_mode_steady);
+            case ElsStabilizeMode.LOCK: return str(R.string.els_ui_mode_lock);
+            default: return str(R.string.els_ui_mode_standard);
         }
     }
 
@@ -541,13 +569,18 @@ public class ElsCameraUI {
         }
         boolean video = preview.isVideo();
         boolean recording = preview.isVideoRecording();
+        if( recording && (menu_open || more_open) ) {
+            if( menu_open )
+                closeMenu();
+            if( more_open )
+                closeMore();
+        }
 
         refreshFlash(preview);
         refreshPill(preview, video, recording);
-        refreshRes(preview, video);
+        show(menu_button, !recording);
         refreshStability(preview, recording);
         refreshZoom(preview);
-        refreshChips(video, recording);
         refreshModes(video, recording);
         refreshShutterRow(preview, video, recording);
     }
@@ -577,6 +610,153 @@ public class ElsCameraUI {
             flash_button.clearColorFilter();
     }
 
+    // ---------------------------------------------------------------- extra features (More)
+
+    /** One extra feature: a photo mode, or a video capture rate (time-lapse / slow motion). */
+    private static class Feature {
+        final int name, icon;
+        final MyApplicationInterface.PhotoMode photo_mode; // null for video features
+        final float capture_rate; // video features only
+        Feature(int name, int icon, MyApplicationInterface.PhotoMode photo_mode, float capture_rate) {
+            this.name = name;
+            this.icon = icon;
+            this.photo_mode = photo_mode;
+            this.capture_rate = capture_rate;
+        }
+    }
+
+    private static String photoModePref(MyApplicationInterface.PhotoMode mode) {
+        switch( mode ) {
+            case DRO: return "preference_photo_mode_dro";
+            case HDR: return "preference_photo_mode_hdr";
+            case ExpoBracketing: return "preference_photo_mode_expo_bracketing";
+            case FocusBracketing: return "preference_photo_mode_focus_bracketing";
+            case FastBurst: return "preference_photo_mode_fast_burst";
+            case NoiseReduction: return "preference_photo_mode_noise_reduction";
+            case Panorama: return "preference_photo_mode_panorama";
+            default: return "preference_photo_mode_std";
+        }
+    }
+
+    private List<Feature> photoFeatures() {
+        List<Feature> list = new ArrayList<>();
+        if( main_activity.supportsHDR() )
+            list.add(new Feature(R.string.els_ui_hdr, R.drawable.ic_hdr_on_white_48dp, MyApplicationInterface.PhotoMode.HDR, 0));
+        if( main_activity.supportsNoiseReduction() )
+            list.add(new Feature(R.string.els_ui_night, R.drawable.baseline_bedtime_white_48, MyApplicationInterface.PhotoMode.NoiseReduction, 0));
+        if( main_activity.supportsDRO() )
+            list.add(new Feature(R.string.els_ui_dro, R.drawable.dro_icon, MyApplicationInterface.PhotoMode.DRO, 0));
+        if( main_activity.supportsPanorama() )
+            list.add(new Feature(R.string.els_ui_panorama, R.drawable.baseline_panorama_horizontal_white_48, MyApplicationInterface.PhotoMode.Panorama, 0));
+        if( main_activity.supportsFastBurst() )
+            list.add(new Feature(R.string.els_ui_burst, R.drawable.ic_burst_mode_white_48dp, MyApplicationInterface.PhotoMode.FastBurst, 0));
+        if( main_activity.supportsExpoBracketing() )
+            list.add(new Feature(R.string.els_ui_expo_stack, R.drawable.ic_exposure_white_48dp, MyApplicationInterface.PhotoMode.ExpoBracketing, 0));
+        if( main_activity.supportsFocusBracketing() )
+            list.add(new Feature(R.string.els_ui_focus_stack, R.drawable.els_mode_focus_bracketing, MyApplicationInterface.PhotoMode.FocusBracketing, 0));
+        return list;
+    }
+
+    private List<Feature> videoFeatures() {
+        List<Feature> list = new ArrayList<>();
+        List<Float> rates = main_activity.getApplicationInterface().getSupportedVideoCaptureRates();
+        float timelapse = 0, slowmo = 0;
+        for(float r : rates) {
+            if( r > 1.0f + 1.0e-5f ) {
+                // prefer 4x for time-lapse, else the nearest
+                if( timelapse == 0 || Math.abs(r - 4.0f) < Math.abs(timelapse - 4.0f) )
+                    timelapse = r;
+            }
+            else if( r < 1.0f - 1.0e-5f ) {
+                if( slowmo == 0 || r < slowmo )
+                    slowmo = r;
+            }
+        }
+        if( timelapse > 0 )
+            list.add(new Feature(R.string.els_ui_timelapse, R.drawable.ic_timelapse_white_48dp, null, timelapse));
+        if( slowmo > 0 )
+            list.add(new Feature(R.string.els_ui_slowmo, R.drawable.ic_slow_motion_video_white_48dp, null, slowmo));
+        return list;
+    }
+
+    private String captureRateKey() {
+        return PreferenceKeys.getVideoCaptureRatePreferenceKey(main_activity.getPreview().getCameraId(), main_activity.getApplicationInterface().getCameraIdSPhysicalPref());
+    }
+
+    private float currentCaptureRate() {
+        return prefs().getFloat(captureRateKey(), 1.0f);
+    }
+
+    private boolean isActive(Feature f) {
+        if( f.photo_mode != null )
+            return main_activity.getApplicationInterface().getPhotoMode() == f.photo_mode;
+        return Math.abs(currentCaptureRate() - f.capture_rate) < 1.0e-4f;
+    }
+
+    /** The photo feature or video feature in use, or null. */
+    private Feature activeFeature(boolean video) {
+        // cheap checks first: this runs on every refresh
+        if( video && Math.abs(currentCaptureRate() - 1.0f) < 1.0e-4f )
+            return null;
+        if( !video && main_activity.getApplicationInterface().getPhotoMode() == MyApplicationInterface.PhotoMode.Standard )
+            return null;
+        for(Feature f : video ? videoFeatures() : photoFeatures()) {
+            if( isActive(f) )
+                return f;
+        }
+        return null;
+    }
+
+    /** Turns a feature on (or off, if it is on), switching between photo and video if needed. */
+    private void chooseFeature(Feature f) {
+        Preview preview = main_activity.getPreview();
+        if( preview.isVideoRecording() ) {
+            preview.showToast(null, str(R.string.els_ui_next_recording));
+            return;
+        }
+        boolean turn_off = isActive(f);
+        SharedPreferences.Editor editor = prefs().edit();
+        String toast;
+        if( f.photo_mode != null ) {
+            editor.putString(PreferenceKeys.PhotoModePreferenceKey, turn_off ? "preference_photo_mode_std" : photoModePref(f.photo_mode));
+            toast = turn_off ? main_activity.getString(R.string.els_ui_feature_off, str(f.name)) : str(f.name);
+        }
+        else {
+            editor.putFloat(captureRateKey(), turn_off ? 1.0f : f.capture_rate);
+            toast = turn_off ? main_activity.getString(R.string.els_ui_feature_off, str(f.name)) : str(f.name);
+        }
+        editor.apply();
+        main_activity.getApplicationInterface().getDrawPreview().updateSettings(); // the photo mode is cached
+        boolean want_video = f.photo_mode == null;
+        if( want_video != preview.isVideo() ) {
+            switchPhotoVideo();
+            preview.showToast(null, toast);
+        }
+        else {
+            main_activity.updateForSettings(true, toast, false, true);
+        }
+        pill_key = modes_key = null;
+        closeMore();
+        refresh();
+    }
+
+    private void clickedFeaturePill() {
+        Preview preview = main_activity.getPreview();
+        if( !preview.isVideo() ) {
+            // photo: the pill shows the active feature; tap turns it off
+            Feature f = activeFeature(false);
+            if( f != null )
+                chooseFeature(f);
+            return;
+        }
+        Feature f = activeFeature(true);
+        if( f != null ) {
+            chooseFeature(f);
+            return;
+        }
+        cycleElsMode();
+    }
+
     private void refreshPill(Preview preview, boolean video, boolean recording) {
         show(rec_pill, recording);
         if( recording ) {
@@ -589,54 +769,37 @@ public class ElsCameraUI {
             rec_dot.setAlpha(paused || (System.currentTimeMillis() / 600) % 2 == 0 ? 1.0f : 0.25f);
             return;
         }
-        show(els_pill, video);
-        if( !video )
-            return;
+        Feature feature = activeFeature(video);
         boolean on = stabilizeOn();
-        String key = on + ":" + stabilizeMode();
+        String key = video + ":" + on + ":" + stabilizeMode() + ":" + (feature == null ? "" : str(feature.name));
         if( key.equals(pill_key) )
             return;
         pill_key = key;
-        int colour = on ? GOLD : Color.WHITE;
-        els_pill.setText("ELS · " + shortModeName(on ? stabilizeMode() : -1).toUpperCase(Locale.getDefault()));
+        String text;
+        int colour;
+        int icon;
+        if( feature != null ) {
+            text = str(feature.name).toUpperCase(Locale.getDefault()) + "  ✕";
+            colour = GOLD;
+            icon = feature.icon;
+        }
+        else if( video ) {
+            text = "ELS " + shortModeName(on ? stabilizeMode() : -1).toUpperCase(Locale.getDefault());
+            colour = on ? GOLD : Color.WHITE;
+            icon = on ? R.drawable.els_stabilize_on : R.drawable.els_stabilize_off;
+        }
+        else {
+            show(els_pill, false);
+            return;
+        }
+        show(els_pill, true);
+        els_pill.setText(text);
         els_pill.setTextColor(colour);
-        els_pill.setBackground(roundStroke(on ? 0x1FFFD60A : 0x1FFFFFFF, 16, on ? 0x8CFFD60A : 0x40FFFFFF, 1));
-        Drawable eye = main_activity.getResources().getDrawable(R.drawable.baseline_remove_red_eye_white_48, main_activity.getTheme()).mutate();
-        eye.setBounds(0, 0, dp(15), dp(15));
-        eye.setColorFilter(colour, PorterDuff.Mode.SRC_IN);
-        els_pill.setCompoundDrawables(eye, null, null, null);
-    }
-
-    private void refreshRes(Preview preview, boolean video) {
-        long now = System.currentTimeMillis();
-        // the video profile and picture size do real work: only look them up once a second
-        if( now - res_check_time > 1000 ) {
-            res_check_time = now;
-            String text;
-            if( video ) {
-                VideoProfile profile = preview.getVideoProfile();
-                if( profile == null )
-                    text = "VIDEO";
-                else {
-                    int fps = (int)Math.round(profile.videoCaptureRate > 0 ? profile.videoCaptureRate : profile.videoFrameRate);
-                    text = Math.min(profile.videoFrameWidth, profile.videoFrameHeight) + "p · " + fps;
-                }
-            }
-            else {
-                CameraController.Size size = preview.getCurrentPictureSize();
-                if( size == null )
-                    text = main_activity.getString(R.string.els_ui_full_res);
-                else {
-                    double mp = size.width * (double)size.height / 1.0e6;
-                    text = String.format(Locale.US, mp >= 10 ? "%.0f MP" : "%.1f MP", mp);
-                }
-            }
-            res_text = text;
-        }
-        if( !res_text.equals(res_key) ) {
-            res_key = res_text;
-            res_pill.setText(res_text);
-        }
+        els_pill.setBackground(null);
+        Drawable d = main_activity.getResources().getDrawable(icon, main_activity.getTheme()).mutate();
+        d.setBounds(0, 0, dp(18), dp(18));
+        d.setColorFilter(colour, PorterDuff.Mode.SRC_IN);
+        els_pill.setCompoundDrawables(d, null, null, null);
     }
 
     private void refreshStability(Preview preview, boolean recording) {
@@ -660,7 +823,7 @@ public class ElsCameraUI {
     }
 
     private void refreshZoom(Preview preview) {
-        if( !preview.supportsZoom() ) {
+        if( !preview.supportsZoom() || more_open ) {
             show(zoom_row, false);
             zoom_key = "none";
             return;
@@ -693,21 +856,21 @@ public class ElsCameraUI {
                 text = formatZoom(current) + "×";
             else
                 text = formatZoom(stop);
-            TextView t = label(text, 12, true, on ? GOLD : Color.WHITE);
+            TextView t = label(text, 11, true, on ? GOLD : Color.WHITE);
             t.setGravity(Gravity.CENTER);
-            t.setBackground(round(on ? 0xB3000000 : 0xBF282828, dp(19)));
+            t.setBackground(round(on ? 0x99000000 : 0x00000000, dp(18)));
             t.setClickable(true);
-            t.setContentDescription(main_activity.getString(R.string.els_ui_zoom) + " " + formatZoom(stop));
+            t.setContentDescription(str(R.string.els_ui_zoom) + " " + formatZoom(stop));
             t.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     zoomToRatio(stop);
                 }
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(on ? 40 : 36), dp(on ? 40 : 36));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
             lp.gravity = Gravity.CENTER_VERTICAL;
             if( i > 0 )
-                lp.leftMargin = dp(6);
+                lp.leftMargin = dp(4);
             zoom_row.addView(t, lp);
         }
     }
@@ -736,69 +899,40 @@ public class ElsCameraUI {
         refresh();
     }
 
-    private void refreshChips(boolean video, boolean recording) {
-        show(chips_scroll, video && !recording);
-        if( !video || recording )
-            return;
-        boolean on = stabilizeOn();
-        int current = on ? stabilizeMode() : -1;
-        String key = String.valueOf(current);
-        if( key.equals(chips_key) )
-            return;
-        chips_key = key;
-        chips.removeAllViews();
-        for(int i = 0; i < CHIP_MODES.length; i++) {
-            final int mode = CHIP_MODES[i];
-            boolean selected = mode == current;
-            TextView t = label(shortModeName(mode), 13, true, selected ? Color.BLACK : Color.WHITE);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(dp(16), 0, dp(16), 0);
-            t.setBackground(selected ? roundStroke(GOLD, 16, GOLD, 1) : roundStroke(Color.TRANSPARENT, 16, 0x40FFFFFF, 1));
-            t.setClickable(true);
-            t.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    setElsMode(mode);
-                }
-            });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(32));
-            if( i > 0 )
-                lp.leftMargin = dp(8);
-            chips.addView(t, lp);
-        }
-    }
-
     private void refreshModes(final boolean video, boolean recording) {
-        show(mode_strip, !recording);
+        show(mode_scroll, !recording);
         if( recording )
             return;
         final boolean pro_available = main_activity.supportsExposureButton();
         boolean pro_open = main_activity.getMainUI().isExposureUIOpen();
-        String key = video + ":" + pro_available + ":" + pro_open;
+        String key = video + ":" + pro_available + ":" + pro_open + ":" + more_open;
         if( key.equals(modes_key) )
             return;
         modes_key = key;
         mode_strip.removeAllViews();
-        addMode(main_activity.getString(R.string.els_ui_video), video && !pro_open, new Runnable() {
+        addMode(str(R.string.els_ui_video), video && !pro_open && !more_open, new Runnable() {
             @Override
             public void run() {
+                closeMore();
                 closePro();
                 if( !main_activity.getPreview().isVideo() )
                     switchPhotoVideo();
             }
         });
-        addMode(main_activity.getString(R.string.els_ui_photo), !video && !pro_open, new Runnable() {
+        addMode(str(R.string.els_ui_photo), !video && !pro_open && !more_open, new Runnable() {
             @Override
             public void run() {
+                closeMore();
                 closePro();
                 if( main_activity.getPreview().isVideo() )
                     switchPhotoVideo();
             }
         });
         if( pro_available ) {
-            addMode(main_activity.getString(R.string.els_ui_pro), pro_open, new Runnable() {
+            addMode(str(R.string.els_ui_pro), pro_open && !more_open, new Runnable() {
                 @Override
                 public void run() {
+                    closeMore();
                     // manual exposure (ISO, shutter speed, exposure) over the current mode
                     main_activity.clickedExposure(null);
                     modes_key = null;
@@ -806,6 +940,17 @@ public class ElsCameraUI {
                 }
             });
         }
+        addMode(str(R.string.els_ui_more), more_open, new Runnable() {
+            @Override
+            public void run() {
+                if( more_open )
+                    closeMore();
+                else {
+                    closePro();
+                    openMore();
+                }
+            }
+        });
     }
 
     private void closePro() {
@@ -815,15 +960,14 @@ public class ElsCameraUI {
 
     private void switchPhotoVideo() {
         main_activity.clickedSwitchVideo(null);
-        chips_key = modes_key = pill_key = res_key = null;
-        res_check_time = 0;
+        modes_key = pill_key = null;
         refresh();
     }
 
     private void addMode(String text, boolean selected, final Runnable action) {
-        TextView t = label(text, 13, true, selected ? GOLD : 0xFFC7C7CC);
-        t.setLetterSpacing(0.05f);
-        t.setPadding(dp(10), dp(6), dp(10), dp(6));
+        TextView t = label(text, 14, selected, selected ? GOLD : Color.WHITE);
+        t.setPadding(dp(12), dp(8), dp(12), dp(8));
+        t.setShadowLayer(dp(3), 0, 0, 0x99000000);
         t.setClickable(true);
         t.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -833,7 +977,7 @@ public class ElsCameraUI {
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         if( mode_strip.getChildCount() > 0 )
-            lp.leftMargin = dp(10);
+            lp.leftMargin = dp(6);
         mode_strip.addView(t, lp);
     }
 
@@ -865,12 +1009,405 @@ public class ElsCameraUI {
             }
             else {
                 thumb.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                thumb.setPadding(dp(8), dp(8), dp(8), dp(8));
+                thumb.setPadding(dp(10), dp(10), dp(10), dp(10));
                 thumb.setImageResource(R.drawable.baseline_photo_library_white_48);
             }
         }
     }
 
+    // ---------------------------------------------------------------- the More panel
+
+    private void buildMore() {
+        // a dimmed layer under the bars: tapping the camera closes the panel
+        more = new FrameLayout(main_activity);
+        more.setBackgroundColor(0x99000000);
+        more.setClickable(true);
+        more.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeMore();
+            }
+        });
+        more.setVisibility(View.GONE);
+        overlay.addView(more, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // the panel itself sits in the bottom bar, just above the mode strip
+        more_panel = new LinearLayout(main_activity);
+        more_panel.setOrientation(LinearLayout.VERTICAL);
+        more_panel.setClickable(true);
+        more_panel.setPadding(dp(16), dp(18), dp(16), dp(6));
+        more_panel.setBackground(round(0xE6161618, dp(24)));
+        more_panel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(12);
+        lp.rightMargin = dp(12);
+        lp.bottomMargin = dp(6);
+        bottom.addView(more_panel, 0, lp);
+    }
+
+    private void openMore() {
+        if( more_open )
+            return;
+        if( menu_open )
+            closeMenu();
+        more_open = true;
+        buildMoreContent();
+        more.setVisibility(View.VISIBLE);
+        more.setAlpha(0.0f);
+        more.animate().alpha(1.0f).setDuration(160).setListener(null);
+        more_panel.setVisibility(View.VISIBLE);
+        more_panel.setAlpha(0.0f);
+        more_panel.setTranslationY(dp(24));
+        more_panel.animate().alpha(1.0f).translationY(0.0f).setDuration(180);
+        modes_key = zoom_key = null;
+        updateBackCallback();
+        refresh();
+    }
+
+    private void closeMore() {
+        if( !more_open )
+            return;
+        more_open = false;
+        more_panel.setVisibility(View.GONE);
+        more.animate().alpha(0.0f).setDuration(160).setListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if( !more_open )
+                    more.setVisibility(View.GONE);
+            }
+        });
+        modes_key = zoom_key = null;
+        updateBackCallback();
+        refresh();
+    }
+
+    private void buildMoreContent() {
+        more_panel.removeAllViews();
+        addFeatureSection(str(R.string.els_ui_photo_features), photoFeatures());
+        addFeatureSection(str(R.string.els_ui_video_features), videoFeatures());
+
+        // the full set of camera controls (white balance, scene, ISO, focus...)
+        List<View> extra = new ArrayList<>();
+        extra.add(roundButton(R.drawable.els_ic_apps, str(R.string.els_ui_all_controls), false, new Runnable() {
+            @Override
+            public void run() {
+                closeMore();
+                main_activity.clickedPopupSettings(null);
+            }
+        }));
+        extra.add(roundButton(R.drawable.els_ic_tune, str(R.string.els_ui_controls), false, new Runnable() {
+            @Override
+            public void run() {
+                closeMore();
+                openSheet();
+            }
+        }));
+        addButtonRows(more_panel, extra);
+    }
+
+    private void addFeatureSection(String title, List<Feature> features) {
+        if( features.isEmpty() )
+            return;
+        TextView t = label(title, 12, false, 0xFF8E8E93);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = dp(10);
+        tlp.topMargin = more_panel.getChildCount() > 0 ? dp(14) : 0;
+        more_panel.addView(t, tlp);
+        List<View> buttons = new ArrayList<>();
+        for(final Feature f : features) {
+            buttons.add(roundButton(f.icon, str(f.name), isActive(f), new Runnable() {
+                @Override
+                public void run() {
+                    chooseFeature(f);
+                }
+            }));
+        }
+        addButtonRows(more_panel, buttons);
+    }
+
+    /** A round icon button with a label under it, as in the menu and the More panel. */
+    private View roundButton(int icon, String text, boolean on, final Runnable action) {
+        LinearLayout box = new LinearLayout(main_activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setClickable(true);
+        box.setContentDescription(text);
+        box.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                action.run();
+            }
+        });
+        ImageView i = new ImageView(main_activity);
+        i.setImageResource(icon);
+        i.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        i.setPadding(dp(13), dp(13), dp(13), dp(13));
+        i.setBackground(on ? round(GOLD, dp(26)) : roundStroke(ROUND_BTN, 26, 0x33FFFFFF, 1));
+        i.setColorFilter(on ? Color.BLACK : Color.WHITE, PorterDuff.Mode.SRC_IN);
+        i.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(i, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        TextView t = label(text, 12, false, on ? GOLD : 0xFFE5E5EA);
+        t.setGravity(Gravity.CENTER);
+        t.setMaxLines(2);
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        box.addView(t, lp);
+        return box;
+    }
+
+    /** Lays buttons out four to a row. */
+    private void addButtonRows(LinearLayout parent, List<View> buttons) {
+        final int per_row = 4;
+        for(int start = 0; start < buttons.size(); start += per_row) {
+            LinearLayout row = new LinearLayout(main_activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for(int i = 0; i < per_row; i++) {
+                View b = start + i < buttons.size() ? buttons.get(start + i) : new View(main_activity);
+                row.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(14);
+            parent.addView(row, lp);
+        }
+    }
+
+    // ---------------------------------------------------------------- the menu
+
+    private void buildMenu() {
+        menu = new FrameLayout(main_activity);
+        menu.setClickable(true); // tapping the camera below the menu closes it
+        menu.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeMenu();
+            }
+        });
+        menu.setVisibility(View.GONE);
+        overlay.addView(menu, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        menu_panel = new LinearLayout(main_activity);
+        menu_panel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.BLACK);
+        float r = dp(28);
+        bg.setCornerRadii(new float[]{0, 0, 0, 0, r, r, r, r});
+        menu_panel.setBackground(bg);
+        menu_panel.setElevation(dp(8));
+        menu_panel.setClickable(true);
+        menu_panel.setPadding(dp(20), dp(14), dp(20), dp(22));
+        menu.addView(menu_panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+    }
+
+    private void openMenu() {
+        if( main_activity.getPreview().isVideoRecording() )
+            return;
+        if( more_open )
+            closeMore();
+        main_activity.closePopup();
+        menu_open = true;
+        buildMenuContent();
+        menu.setVisibility(View.VISIBLE);
+        menu.setAlpha(0.0f);
+        menu.animate().alpha(1.0f).setDuration(150).setListener(null);
+        menu_panel.setTranslationY(-dp(60));
+        menu_panel.animate().translationY(0.0f).setDuration(200);
+        updateBackCallback();
+    }
+
+    private void closeMenu() {
+        if( !menu_open )
+            return;
+        menu_open = false;
+        menu.animate().alpha(0.0f).setDuration(150).setListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if( !menu_open )
+                    menu.setVisibility(View.GONE);
+            }
+        });
+        updateBackCallback();
+        pill_key = null;
+        refresh();
+    }
+
+    private void buildMenuContent() {
+        menu_panel.removeAllViews();
+        final Preview preview = main_activity.getPreview();
+        final boolean video = preview.isVideo();
+        final SharedPreferences sp = prefs();
+
+        // first row: video resolution, or the photo timer
+        if( video )
+            addVideoResolutions(preview);
+        else
+            addTimerChoice(sp);
+
+        List<View> buttons = new ArrayList<>();
+        buttons.add(roundButton(R.drawable.settings, str(R.string.els_ui_settings), false, new Runnable() {
+            @Override
+            public void run() {
+                closeMenu();
+                main_activity.clickedSettings(null);
+            }
+        }));
+        if( video ) {
+            final boolean on = stabilizeOn();
+            buttons.add(roundButton(on ? R.drawable.els_stabilize_on : R.drawable.els_stabilize_off,
+                    str(R.string.els_ui_stabilise) + "\n" + shortModeName(on ? stabilizeMode() : -1), on, new Runnable() {
+                @Override
+                public void run() {
+                    cycleElsMode();
+                    buildMenuContent();
+                }
+            }));
+        }
+        String grid = sp.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_3x3");
+        final boolean grid_on = !"preference_grid_none".equals(grid);
+        buttons.add(roundButton(R.drawable.els_ic_grid, str(R.string.els_ui_gridlines), grid_on, new Runnable() {
+            @Override
+            public void run() {
+                sp.edit().putString(PreferenceKeys.ShowGridPreferenceKey, grid_on ? "preference_grid_none" : "preference_grid_3x3").apply();
+                main_activity.getApplicationInterface().getDrawPreview().updateSettings();
+                buildMenuContent();
+            }
+        }));
+        if( video ) {
+            final String timer = sp.getString(PreferenceKeys.TimerPreferenceKey, "0");
+            buttons.add(roundButton(R.drawable.ic_timer_white_48dp, timerLabel(timer), !"0".equals(timer), new Runnable() {
+                @Override
+                public void run() {
+                    int i = indexOf(TIMER_VALUES, timer);
+                    String next = TIMER_VALUES[(i + 1) % TIMER_VALUES.length];
+                    sp.edit().putString(PreferenceKeys.TimerPreferenceKey, next).apply();
+                    buildMenuContent();
+                }
+            }));
+        }
+        buttons.add(roundButton(R.drawable.els_ic_tune, str(R.string.els_ui_controls), false, new Runnable() {
+            @Override
+            public void run() {
+                closeMenu();
+                openSheet();
+            }
+        }));
+        View spacer = new View(main_activity);
+        menu_panel.addView(spacer, new LinearLayout.LayoutParams(1, dp(18)));
+        addButtonRows(menu_panel, buttons);
+    }
+
+    private String timerLabel(String value) {
+        if( "0".equals(value) )
+            return str(R.string.els_ui_timer);
+        return str(R.string.els_ui_timer) + " " + value + "s";
+    }
+
+    /** A segmented pill: the chosen option is gold. Labels may have two lines. */
+    private LinearLayout pillChooser(String [] labels, int selected, final Pick pick) {
+        LinearLayout seg = new LinearLayout(main_activity);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        seg.setBackground(round(0xFF1C1C1E, dp(26)));
+        for(int i = 0; i < labels.length; i++) {
+            final int index = i;
+            boolean on = i == selected;
+            TextView t = label(labels[i], 12, true, on ? Color.BLACK : Color.WHITE);
+            t.setGravity(Gravity.CENTER);
+            t.setLineSpacing(dp(1), 1.0f);
+            t.setBackground(on ? round(GOLD, dp(22)) : null);
+            t.setClickable(true);
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    pick.pick(index);
+                }
+            });
+            seg.addView(t, new LinearLayout.LayoutParams(0, dp(44), 1.0f));
+        }
+        return seg;
+    }
+
+    private void addTimerChoice(final SharedPreferences sp) {
+        String timer = sp.getString(PreferenceKeys.TimerPreferenceKey, "0");
+        String [] labels = {str(R.string.els_ui_off), "3s", "10s"};
+        int selected = Math.max(0, indexOf(TIMER_VALUES, timer));
+        TextView title = label(str(R.string.els_ui_timer), 12, false, 0xFF8E8E93);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.bottomMargin = dp(8);
+        tlp.leftMargin = dp(4);
+        menu_panel.addView(title, tlp);
+        menu_panel.addView(pillChooser(labels, selected, new Pick() {
+            @Override
+            public void pick(int index) {
+                sp.edit().putString(PreferenceKeys.TimerPreferenceKey, TIMER_VALUES[index]).apply();
+                buildMenuContent();
+            }
+        }), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** "1920x1080 HD" -> "1080P". */
+    private static String resolutionLabel(String description) {
+        try {
+            String size = description.split(" ")[0];
+            int x = size.indexOf('x');
+            int w = Integer.parseInt(size.substring(0, x));
+            int h = Integer.parseInt(size.substring(x + 1));
+            int s = Math.min(w, h);
+            if( s >= 2160 )
+                return "4K";
+            return s + "P";
+        }
+        catch(RuntimeException e) {
+            return description;
+        }
+    }
+
+    private void addVideoResolutions(final Preview preview) {
+        String fps_pref = main_activity.getApplicationInterface().getVideoFPSPref();
+        List<String> qualities = preview.getSupportedVideoQuality(fps_pref);
+        if( qualities.isEmpty() )
+            qualities = preview.getVideoQualityHander().getSupportedVideoQuality();
+        if( qualities.isEmpty() )
+            return;
+        // sorted high to low: show up to the three largest distinct sizes, smallest first
+        final List<String> shown = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for(String q : qualities) {
+            String l = resolutionLabel(preview.getCamcorderProfileDescriptionShort(q));
+            if( !labels.contains(l) ) {
+                labels.add(l);
+                shown.add(q);
+            }
+            if( shown.size() == 3 )
+                break;
+        }
+        Collections.reverse(shown);
+        Collections.reverse(labels);
+        String fps = "default".equals(fps_pref) ? "30" : fps_pref;
+        String current = preview.getVideoQualityHander().getCurrentVideoQuality();
+        int selected = shown.indexOf(current);
+        String [] arr = new String[labels.size()];
+        for(int i = 0; i < arr.length; i++)
+            arr[i] = labels.get(i) + "\n" + fps + "FPS";
+        menu_panel.addView(pillChooser(arr, selected, new Pick() {
+            @Override
+            public void pick(int index) {
+                String quality = shown.get(index);
+                prefs().edit().putString(PreferenceKeys.getVideoQualityPreferenceKey(preview.getCameraId(),
+                        main_activity.getApplicationInterface().getCameraIdSPhysicalPref(),
+                        main_activity.getApplicationInterface().fpsIsHighSpeed()), quality).apply();
+                main_activity.updateForSettings(true, "", false, false);
+                // the camera reopens: rebuild once the new size is in use
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if( menu_open )
+                            buildMenuContent();
+                    }
+                }, 600);
+            }
+        }), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
     // ---------------------------------------------------------------- ELS mode
 
     private void cycleElsMode() {
@@ -905,7 +1442,7 @@ public class ElsCameraUI {
             preview.showToast(null, main_activity.getString(R.string.els_lock_tap_hint));
         // the stabilization frame on the preview depends on the mode
         main_activity.getApplicationInterface().getDrawPreview().updateSettings();
-        chips_key = pill_key = null;
+        pill_key = null;
         refresh();
         if( sheet_open )
             buildSheetContent();
@@ -996,9 +1533,13 @@ public class ElsCameraUI {
         if( sheet_open )
             return;
         main_activity.closePopup();
+        if( menu_open )
+            closeMenu();
+        if( more_open )
+            closeMore();
         sheet_open = true;
         sheet_needs_reopen = false;
-        sheet_back_callback.setEnabled(true);
+        updateBackCallback();
         buildSheetContent();
         sheet.setVisibility(View.VISIBLE);
         sheet.setAlpha(0.0f);
@@ -1011,7 +1552,7 @@ public class ElsCameraUI {
         if( !sheet_open )
             return;
         sheet_open = false;
-        sheet_back_callback.setEnabled(false);
+        updateBackCallback();
         sheet_panel.animate().translationY(dp(400)).setDuration(200);
         sheet.animate().alpha(0.0f).setDuration(200).setListener(new AnimatorListenerAdapter() {
             @Override
@@ -1024,8 +1565,7 @@ public class ElsCameraUI {
             sheet_needs_reopen = false;
             main_activity.reopenCamera(true);
         }
-        chips_key = pill_key = res_key = modes_key = null;
-        res_check_time = 0;
+        pill_key = modes_key = null;
         refresh();
     }
 

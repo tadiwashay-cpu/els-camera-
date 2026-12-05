@@ -1227,7 +1227,7 @@
 
     <!-- ELS camera screen (ElsCameraUI) -->
     <string name="els_ui_change_els_mode">Change ELS stabilization mode. Long-press for camera controls</string>
-    <string name="els_ui_controls_title">Camera controls</string>
+    <string name="els_ui_controls_title">ELS controls</string>
     <string name="els_ui_stability">STABILITY</string>
     <string name="els_ui_off">Off</string>
     <string name="els_ui_on">On</string>
@@ -1239,9 +1239,9 @@
     <string name="els_ui_mode_lock">Lock</string>
     <string name="els_ui_full_res">FULL RES</string>
     <string name="els_ui_zoom">Zoom</string>
-    <string name="els_ui_video">VIDEO</string>
-    <string name="els_ui_photo">PHOTO</string>
-    <string name="els_ui_pro">PRO</string>
+    <string name="els_ui_video">Video</string>
+    <string name="els_ui_photo">Photo</string>
+    <string name="els_ui_pro">Pro</string>
     <string name="els_ui_next_recording">Stop recording first: this applies from the next recording</string>
     <string name="els_ui_close">Close</string>
     <string name="els_ui_section_els">EYE-LIKE STABILISATION</string>
@@ -1270,4 +1270,26 @@
     <string name="els_ui_quick_menu">Quick menu</string>
     <string name="els_ui_quick_menu_desc">Flash, focus, white balance, timer, grid and more</string>
     <string name="els_ui_footnote">ELS tracks the scene in the camera image, so no gyroscope is needed. It crops a small margin to keep the frame steady.</string>
+    <string name="els_ui_back">Back</string>
+    <string name="els_settings_title">Camera settings</string>
+    <string name="els_ui_more">More</string>
+    <string name="els_ui_menu">Menu</string>
+    <string name="els_ui_settings">Settings</string>
+    <string name="els_ui_gridlines">Gridlines</string>
+    <string name="els_ui_timer">Timer</string>
+    <string name="els_ui_stabilise">Stabilise</string>
+    <string name="els_ui_controls">ELS controls</string>
+    <string name="els_ui_all_controls">All controls</string>
+    <string name="els_ui_hdr">HDR</string>
+    <string name="els_ui_dro">DRO</string>
+    <string name="els_ui_night">Night</string>
+    <string name="els_ui_panorama">Panorama</string>
+    <string name="els_ui_expo_stack">Exposure stack</string>
+    <string name="els_ui_focus_stack">Focus stack</string>
+    <string name="els_ui_burst">Burst</string>
+    <string name="els_ui_timelapse">Time-lapse</string>
+    <string name="els_ui_slowmo">Slow motion</string>
+    <string name="els_ui_photo_features">Photo features</string>
+    <string name="els_ui_video_features">Video features</string>
+    <string name="els_ui_feature_off">%s off</string>
 </resources>

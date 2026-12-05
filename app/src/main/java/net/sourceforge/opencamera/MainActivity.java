@@ -974,6 +974,18 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if( MyDebug.LOG )
             Log.d(TAG, "supports_camera2? " + supports_camera2);
 
+        // ELS: Camera2 API is the default. Move existing installs over once, so the user doesn't
+        // have to change it by hand; after that, their own choice in Settings is kept.
+        if( supports_camera2 ) {
+            SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+            if( !sharedPreferences.getBoolean("els_camera2_default_v1", false) ) {
+                sharedPreferences.edit()
+                        .putString(PreferenceKeys.CameraAPIPreferenceKey, "preference_camera_api_camera2")
+                        .putBoolean("els_camera2_default_v1", true)
+                        .apply();
+            }
+        }
+
         // handle the switch from a boolean preference_use_camera2 to String preference_camera_api
         // that occurred in v1.48
         if( supports_camera2 ) {
@@ -2927,6 +2939,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         // we want to pass the caller preference fragment's bundle to the new sub-screen (this will be a
         // copy of the bundle originally created in openSettings()
         final Bundle args = new Bundle(caller.getArguments());
+        args.putCharSequence(ElsPreferenceStyle.ARG_TITLE, pref.getTitle());
 
         final Fragment fragment = Fragment.instantiate(this, pref.getFragment(), args);
         fragment.setTargetFragment(caller, 0);

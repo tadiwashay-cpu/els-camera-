@@ -2369,7 +2369,12 @@ public class MainUI {
 
         {
             // prevent popup being transparent
-            popup_container.setBackgroundColor(Color.argb(230, 0, 0, 0));
+            // ELS look: a rounded dark card
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(Color.argb(240, 22, 22, 24));
+            bg.setCornerRadius(20 * main_activity.getResources().getDisplayMetrics().density);
+            popup_container.setBackground(bg);
+            popup_container.setClipToOutline(true);
         }
 
         if( popup_view == null ) {

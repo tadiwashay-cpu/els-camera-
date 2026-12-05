@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <inset android:inset="3dp"><shape android:shape="oval"><size android:width="22dp" android:height="22dp"/><solid android:color="#FF6E6E73"/></shape></inset>
+    </item>
+    <item>
+        <inset android:inset="3dp"><shape android:shape="oval"><size android:width="22dp" android:height="22dp"/><solid android:color="#FFFFFFFF"/></shape></inset>
+    </item>
+</selector>

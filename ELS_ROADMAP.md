@@ -184,6 +184,16 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   Mark Harman and the GPL v3. The GPL requires this notice, so it must stay. The Java package
   names inside the code are also unchanged; users never see them.
 
+
+### Simpler camera screen and ELS settings (Dec 2026)
+- Camera screen redone in a clean, minimal style: black top bar (flash, active feature, ☰ menu),
+  a menu that drops from the top (video resolution or photo timer, then Settings, Stabilise,
+  Gridlines, Timer, ELS controls), and a Video / Photo / Pro / More strip. More holds the extra
+  features (HDR, Night, DRO, Panorama, Burst, exposure and focus stacks, Time-lapse, Slow motion).
+- Every settings page now uses the ELS look: back arrow and large title, plain rows with grey
+  descriptions, section labels, gold pill switches instead of tick boxes, rounded dark dialogs.
+- Camera2 API is the default; existing installs are moved to it once.
+
 ## Redmi 12C findings (capability report, Dec 2026)
 
 - No gyroscope. Accelerometer up to 200 Hz, plus virtual rotation vector sensors derived from it.
