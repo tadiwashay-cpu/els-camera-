@@ -1900,6 +1900,13 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         this.mainUI.getOnScreenIcons().clickedCycleRaw();
     }
 
+    /** ELS: the on-screen ELS look button. */
+    public void clickedElsLook(View view) {
+        if( MyDebug.LOG )
+            Log.d(TAG, "clickedElsLook");
+        this.mainUI.getOnScreenIcons().clickedElsLook();
+    }
+
     public void clickedStoreLocation(View view) {
         if( MyDebug.LOG )
             Log.d(TAG, "clickedStoreLocation");

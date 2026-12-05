@@ -16,6 +16,7 @@ import net.sourceforge.opencamera.MyDebug;
 import net.sourceforge.opencamera.PreferenceKeys;
 import net.sourceforge.opencamera.R;
 import net.sourceforge.opencamera.ToastBoxer;
+import net.sourceforge.opencamera.cameracontroller.ElsRenderer;
 import net.sourceforge.opencamera.preview.ApplicationInterface;
 
 import java.util.Arrays;
@@ -44,6 +45,7 @@ public class OnScreenIcons {
     private final ToastBoxer face_detection_toast = new ToastBoxer();
     private final ToastBoxer cycle_lock_orientation_toast = new ToastBoxer();
     private final ToastBoxer preview_shots_toast = new ToastBoxer();
+    private final ToastBoxer els_look_toast = new ToastBoxer();
 
     public OnScreenIcons(MainActivity main_activity) {
         if( MyDebug.LOG )
@@ -54,6 +56,7 @@ public class OnScreenIcons {
     /** Adds the on-screen icons (whether enabled or not) to the supplied list.
      */
     void addOnScreenIcons(List<View> buttons) {
+        buttons.add(main_activity.findViewById(R.id.els_look)); // ELS: first, so it sits next to the settings and popup buttons
         buttons.add(main_activity.findViewById(R.id.exposure_lock));
         buttons.add(main_activity.findViewById(R.id.white_balance_lock));
         buttons.add(main_activity.findViewById(R.id.cycle_raw));
@@ -72,6 +75,7 @@ public class OnScreenIcons {
     public void updateOnScreenIcons() {
         if( MyDebug.LOG )
             Log.d(TAG, "updateOnScreenIcons");
+        this.updateElsLookIcon();
         this.updateExposureLockIcon();
         this.updateWhiteBalanceLockIcon();
         this.updateCycleRawIcon();
@@ -84,6 +88,22 @@ public class OnScreenIcons {
         this.updateFaceDetectionIcon();
         this.updateCycleLockOrientationIcon();
         this.updatePreviewShotsIcon();
+    }
+
+    /** ELS: the content description says which look is selected. */
+    private void updateElsLookIcon() {
+        ImageButton view = main_activity.findViewById(R.id.els_look);
+        view.setContentDescription(main_activity.getResources().getString(R.string.els_look_button) + ": " + getElsLookEntry());
+    }
+
+    /** ELS: the user-readable name of the selected ELS look. */
+    private String getElsLookEntry() {
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        String value = sharedPreferences.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT);
+        String [] values = main_activity.getResources().getStringArray(R.array.preference_els_mode_values);
+        String [] entries = main_activity.getResources().getStringArray(R.array.preference_els_mode_short_entries);
+        int index = Arrays.asList(values).indexOf(value);
+        return index >= 0 && index < entries.length ? entries[index] : value;
     }
 
     private void updateExposureLockIcon() {
@@ -231,6 +251,7 @@ public class OnScreenIcons {
      * @param visibility_video Visibility flag to use for icons that are still allowed when recording video
      */
     void setVisibility(int visibility, int visibility_video) {
+        View elsLookButton = main_activity.findViewById(R.id.els_look);
         View exposureLockButton = main_activity.findViewById(R.id.exposure_lock);
         View whiteBalanceLockButton = main_activity.findViewById(R.id.white_balance_lock);
         View cycleRawButton = main_activity.findViewById(R.id.cycle_raw);
@@ -245,6 +266,8 @@ public class OnScreenIcons {
         View cycleLockOrientationButton = main_activity.findViewById(R.id.cycle_lock_orientation);
         View previewShotsButton = main_activity.findViewById(R.id.preview_shots);
 
+        if( showElsLookIcon() )
+            elsLookButton.setVisibility(visibility); // the look is fixed when recording starts, so hide while recording
         if( showExposureLockIcon() )
             exposureLockButton.setVisibility(visibility_video); // still allow exposure lock when recording video
         if( showWhiteBalanceLockIcon() )
@@ -298,6 +321,11 @@ public class OnScreenIcons {
         }
         if( !showCycleRawIcon() ) {
             View button = main_activity.findViewById(R.id.cycle_raw);
+            changed = changed || (button.getVisibility() != View.GONE);
+            button.setVisibility(View.GONE);
+        }
+        if( !showElsLookIcon() ) {
+            View button = main_activity.findViewById(R.id.els_look);
             changed = changed || (button.getVisibility() != View.GONE);
             button.setVisibility(View.GONE);
         }
@@ -392,6 +420,11 @@ public class OnScreenIcons {
             return false;
         SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
         return sharedPreferences.getBoolean(PreferenceKeys.ShowCycleRawPreferenceKey, false);
+    }
+
+    private boolean showElsLookIcon() {
+        SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        return sharedPreferences.getBoolean(PreferenceKeys.ShowElsLookPreferenceKey, true);
     }
 
     private boolean showStoreLocationIcon() {
@@ -519,6 +552,54 @@ public class OnScreenIcons {
             main_activity.getApplicationInterface().getDrawPreview().updateSettings();
             main_activity.getPreview().reopenCamera(); // needed for RAW options to take effect
         }
+    }
+
+    /** ELS: lets the user pick the ELS video look in one tap from the camera screen.
+     */
+    public void clickedElsLook() {
+        if( MyDebug.LOG )
+            Log.d(TAG, "clickedElsLook");
+        main_activity.closePopup();
+
+        final SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(main_activity);
+        final String [] values = main_activity.getResources().getStringArray(R.array.preference_els_mode_values);
+        String current = sharedPreferences.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT);
+        int selected = Arrays.asList(values).indexOf(current);
+
+        AlertDialog.Builder alertDialog = new AlertDialog.Builder(main_activity);
+        alertDialog.setTitle(R.string.els_look_dialog_title);
+        alertDialog.setSingleChoiceItems(R.array.preference_els_mode_entries, selected, new DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(DialogInterface dialog, int which) {
+                if( MyDebug.LOG )
+                    Log.d(TAG, "ELS look chosen: " + values[which]);
+                SharedPreferences.Editor editor = sharedPreferences.edit();
+                editor.putString(ElsRenderer.PREF_MODE, values[which]);
+                editor.apply();
+                updateElsLookIcon();
+                dialog.dismiss();
+                String message = main_activity.getResources().getString(R.string.els_look_button) + ": " + getElsLookEntry();
+                if( !main_activity.getApplicationInterface().isVideoPref() )
+                    message += "\n" + main_activity.getResources().getString(R.string.els_look_video_only);
+                main_activity.getPreview().showToast(els_look_toast, message, true);
+            }
+        });
+        alertDialog.setNegativeButton(android.R.string.cancel, null);
+
+        final AlertDialog alert = alertDialog.create();
+        alert.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface arg0) {
+                if( MyDebug.LOG )
+                    Log.d(TAG, "ELS look dialog dismissed");
+                main_activity.setWindowFlagsForCamera();
+                main_activity.showPreview(true);
+            }
+        });
+
+        main_activity.showPreview(false);
+        main_activity.setWindowFlagsForSettings(true);
+        main_activity.showAlert(alert);
     }
 
     public void clickedStoreLocation() {

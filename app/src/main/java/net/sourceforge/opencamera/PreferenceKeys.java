@@ -263,6 +263,8 @@ public class PreferenceKeys {
 
     public static final String ShowStoreLocationPreferenceKey = "preference_show_store_location";
 
+    public static final String ShowElsLookPreferenceKey = "preference_show_els_look"; // ELS
+
     public static final String ShowCycleRawPreferenceKey = "preference_show_cycle_raw";
 
     public static final String ShowWhiteBalanceLockPreferenceKey = "preference_show_white_balance_lock";

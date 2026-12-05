@@ -1134,6 +1134,22 @@
         <item>desharpen</item>
     </string-array>
 
+    <!-- ELS: on-screen ELS look button -->
+    <string name="els_look_button">ELS look</string>
+    <string name="els_look_dialog_title">ELS video look</string>
+    <string name="els_look_video_only">Applies to video recordings</string>
+    <string name="preference_show_els_look">Show ELS look icon</string>
+    <string name="preference_show_els_look_summary">Show a button on the camera screen to pick the ELS video look in one tap</string>
+    <!-- short names for toasts, same order as preference_els_mode_values -->
+    <string-array name="preference_els_mode_short_entries">
+        <item>Auto</item>
+        <item>Off</item>
+        <item>Natural</item>
+        <item>Vivid</item>
+        <item>Soft</item>
+        <item>De-sharpen only</item>
+    </string-array>
+
     <!-- ELS: adjustments on top of the chosen ELS look (phase 3) -->
     <string name="preference_els_warmth">ELS warmth</string>
     <string name="preference_els_warmth_summary">%s. Cooler (blue) to warmer (amber). Applies to the Natural, Vivid and Soft looks.</string>

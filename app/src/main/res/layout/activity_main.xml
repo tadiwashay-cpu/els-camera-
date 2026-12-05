@@ -268,6 +268,22 @@
         android:visibility="gone"
         />
 
+    <!-- ELS: quick access to the ELS video look -->
+    <ImageButton
+        android:id="@+id/els_look"
+        android:layout_width="@dimen/onscreen_button_size"
+        android:layout_height="@dimen/onscreen_button_size"
+        android:padding="10dp"
+        android:scaleType="fitCenter"
+        android:contentDescription="@string/els_look_button"
+        app:srcCompat="@drawable/baseline_filter_vintage_white_48"
+        android:background="@color/icons_background"
+        android:backgroundTint="@color/icons_background_tint"
+        android:backgroundTintMode="src_in"
+        android:onClick="clickedElsLook"
+        android:visibility="gone"
+        />
+
     <ImageButton
         android:id="@+id/store_location"
         android:layout_width="@dimen/onscreen_button_size"
