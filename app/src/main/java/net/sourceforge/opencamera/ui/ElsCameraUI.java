@@ -382,9 +382,7 @@ public class ElsCameraUI {
         stability.setGravity(Gravity.END);
         stability.setPadding(dp(9), dp(7), dp(9), dp(7));
         stability.setBackground(round(0x8C000000, dp(8)));
-        TextView t = label(str(R.string.els_ui_stability), 10, true, 0xFFD1D1D6);
-        t.setLetterSpacing(0.05f);
-        stability.addView(t);
+        stability.setContentDescription(str(R.string.els_ui_stability));
         LinearLayout bars = new LinearLayout(main_activity);
         bars.setOrientation(LinearLayout.HORIZONTAL);
         for(int i = 0; i < stability_bars.length; i++) {
@@ -396,9 +394,7 @@ public class ElsCameraUI {
             bars.addView(b, lp);
             stability_bars[i] = b;
         }
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(5);
-        stability.addView(bars, blp);
+        stability.addView(bars, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         stability.setVisibility(View.GONE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
         lp.topMargin = dp(56 + 12);
@@ -1262,7 +1258,7 @@ public class ElsCameraUI {
                 }
             }));
         }
-        String grid = sp.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_3x3");
+        String grid = sp.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none");
         final boolean grid_on = !"preference_grid_none".equals(grid);
         buttons.add(roundButton(R.drawable.els_ic_grid, str(R.string.els_ui_gridlines), grid_on, new Runnable() {
             @Override

@@ -4919,6 +4919,20 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         return new int[]{selected_min_fps, selected_max_fps};
     }
 
+    /** ELS: a range that reaches the video frame rate but may fall to 15 fps (never lower) in
+     *  low light, or null if the camera has none.
+     */
+    public static int [] chooseLowLightVideoFps(List<int []> fps_ranges, int video_frame_rate) {
+        int [] best = null;
+        for(int [] r : fps_ranges) {
+            if( r[1] != video_frame_rate || r[0] < 15000 || r[0] >= r[1] )
+                continue;
+            if( best == null || r[0] < best[0] )
+                best = r;
+        }
+        return best == null ? null : new int[]{best[0], best[1]};
+    }
+
     public static int [] chooseBestPreviewFps(List<int []> fps_ranges) {
         if( MyDebug.LOG )
             Log.d(TAG, "chooseBestPreviewFps()");
@@ -5014,8 +5028,12 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 Log.d(TAG, "fps_value: " + fps_value);
             }
             if( fps_value.equals("default") && using_android_l ) {
+                // ELS: let the frame rate drop (to 15 fps) in low light, so each frame can be
+                // exposed for longer and night video isn't dark, as stock cameras do. If the
+                // camera has no such range, leave it to the camera as before.
+                selected_fps = chooseLowLightVideoFps(fps_ranges, (int)(profile.videoCaptureRate*1000));
                 if( MyDebug.LOG )
-                    Log.d(TAG, "don't set preview fps for camera2 and default fps video");
+                    Log.d(TAG, "camera2 default fps video, low light range: " + Arrays.toString(selected_fps));
             }
             else if( fps_value.equals("default") && preview_too_dark ) {
                 selected_fps = chooseBestPreviewFps(fps_ranges);

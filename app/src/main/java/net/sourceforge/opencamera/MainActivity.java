@@ -978,6 +978,17 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         // have to change it by hand; after that, their own choice in Settings is kept.
         if( supports_camera2 ) {
             SharedPreferences sharedPreferences = PreferenceManager.getDefaultSharedPreferences(this);
+            if( !sharedPreferences.getBoolean("els_clean_screen_v1", false) ) {
+                // ELS: a clean camera screen: no clock, free memory, ISO or battery text, no grid
+                sharedPreferences.edit()
+                        .putBoolean(PreferenceKeys.ShowTimePreferenceKey, false)
+                        .putBoolean(PreferenceKeys.ShowFreeMemoryPreferenceKey, false)
+                        .putBoolean(PreferenceKeys.ShowISOPreferenceKey, false)
+                        .putBoolean(PreferenceKeys.ShowBatteryPreferenceKey, false)
+                        .putString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none")
+                        .putBoolean("els_clean_screen_v1", true)
+                        .apply();
+            }
             if( !sharedPreferences.getBoolean("els_camera2_default_v1", false) ) {
                 sharedPreferences.edit()
                         .putString(PreferenceKeys.CameraAPIPreferenceKey, "preference_camera_api_camera2")

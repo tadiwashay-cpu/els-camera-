@@ -4823,8 +4823,10 @@ public class CameraController2 extends CameraController {
             Log.d(TAG, "setPreviewFpsRange: " + min +"-" + max);
         camera_settings.ae_target_fps_range = new Range<>(min / 1000, max / 1000);
 //      Frame duration is in nanoseconds.  Using min to be safe.
+        // ELS: for a variable range (low light video), keep manual exposure at the full frame rate
+        int frame_fps = min < max ? max : min;
         camera_settings.sensor_frame_duration =
-                (long)(1.0 / (min / 1000.0) * 1000000000L);
+                (long)(1.0 / (frame_fps / 1000.0) * 1000000000L);
 
         try {
             if( camera_settings.setAEMode(previewBuilder, false) ) {

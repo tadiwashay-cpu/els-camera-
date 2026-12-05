@@ -677,7 +677,7 @@ public class DrawPreview {
         if( MyDebug.LOG )
             Log.d(TAG, "photoMode: " + photoMode);
 
-        show_time_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowTimePreferenceKey, true);
+        show_time_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowTimePreferenceKey, false);
         // reset in case user changes the preference:
         dateFormatTimeInstance = DateFormat.getTimeInstance();
         current_time_string = null;
@@ -686,8 +686,8 @@ public class DrawPreview {
 
         show_camera_id_pref = main_activity.isMultiCam() && sharedPreferences.getBoolean(PreferenceKeys.ShowCameraIDPreferenceKey, true);
         //show_camera_id_pref = true; // test
-        show_free_memory_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowFreeMemoryPreferenceKey, true);
-        show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, true);
+        show_free_memory_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowFreeMemoryPreferenceKey, false);
+        show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, false);
         show_video_max_amp_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowVideoMaxAmpPreferenceKey, false);
         show_els_hud_pref = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_HUD, true);
         show_els_crop_guide = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT)
@@ -697,7 +697,7 @@ public class DrawPreview {
         els_stabilize_mode = net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.get(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.fromPref(
                 sharedPreferences.getString(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.PREF, net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.PREF_DEFAULT)));
         show_zoom_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowZoomPreferenceKey, true);
-        show_battery_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowBatteryPreferenceKey, true);
+        show_battery_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowBatteryPreferenceKey, false);
 
         show_angle_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowAnglePreferenceKey, false);
         String angle_highlight_color = sharedPreferences.getString(PreferenceKeys.ShowAngleHighlightColorPreferenceKey, "#14e715");
@@ -727,7 +727,7 @@ public class DrawPreview {
 
         auto_stabilise_pref = applicationInterface.getAutoStabilisePref();
 
-        preference_grid_pref = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_3x3");
+        preference_grid_pref = sharedPreferences.getString(PreferenceKeys.ShowGridPreferenceKey, "preference_grid_none");
 
         ghost_image_pref = sharedPreferences.getString(PreferenceKeys.GhostImagePreferenceKey, "preference_ghost_image_off");
         if( ghost_image_pref.equals("preference_ghost_image_selected") ) {
@@ -1867,55 +1867,16 @@ public class DrawPreview {
      *  the fps falls below the target or a frame takes longer than the frame interval.
      */
     private void updateElsHud(long time_ms) {
+        // ELS: kept simple: the recording frame rate and the phone's temperature, nothing else
         Preview preview = main_activity.getPreview();
         if( last_els_hud_time != 0 && time_ms >= last_els_hud_time && time_ms < last_els_hud_time + 500 )
             return;
         last_els_hud_time = time_ms;
         CameraController camera_controller = preview.getCameraController();
         CameraController.ElsStatus status = camera_controller == null ? null : camera_controller.getElsStatus();
-        net.sourceforge.opencamera.preview.VideoProfile profile = preview.getVideoProfile();
-        String sep = " \u00B7 ";
-
-        StringBuilder line1 = new StringBuilder();
-        if( status != null && status.capture_width > 0 && (status.capture_width != status.output_width || status.capture_height != status.output_height) ) {
-            line1.append(status.capture_width).append("x").append(status.capture_height).append(" \u2192 ")
-                    .append(status.output_width).append("x").append(status.output_height);
-        }
-        else if( profile != null ) {
-            line1.append(profile.videoFrameWidth).append("x").append(profile.videoFrameHeight);
-        }
-        boolean warning = false;
-        if( status != null ) {
-            if( line1.length() > 0 )
-                line1.append(sep);
-            if( status.fps > 0.0f ) {
-                line1.append(String.format(Locale.US, "%.1f fps", status.fps));
-                if( profile != null && profile.videoFrameRate > 0 && status.fps < 0.9f * profile.videoFrameRate )
-                    warning = true;
-            }
-            else {
-                line1.append("-- fps");
-            }
-            if( status.dropped_frames > 0 )
-                line1.append(sep).append(status.dropped_frames).append(" dropped");
-        }
-
-        StringBuilder line2 = new StringBuilder();
-        if( status != null && status.process_ms >= 0.0f ) {
-            line2.append(String.format(Locale.US, "frame %.0f ms", status.process_ms));
-            float frame_rate = profile != null && profile.videoFrameRate > 0 ? profile.videoFrameRate : 30.0f;
-            if( status.process_ms > 1000.0f / frame_rate )
-                warning = true;
-        }
-        long file_size = preview.getVideoFileSize();
-        if( file_size >= 0 ) {
-            if( line2.length() > 0 )
-                line2.append(sep);
-            if( file_size >= 1024L * 1024L * 1024L )
-                line2.append(String.format(Locale.US, "%.2f GB", file_size / (1024.0 * 1024.0 * 1024.0)));
-            else
-                line2.append(String.format(Locale.US, "%.1f MB", file_size / (1024.0 * 1024.0)));
-        }
+        StringBuilder line = new StringBuilder();
+        if( status != null && status.fps > 0.0f )
+            line.append(String.format(Locale.US, "%.0f fps", status.fps));
         if( last_els_temperature_time == 0 || time_ms > last_els_temperature_time + 10000 ) {
             last_els_temperature_time = time_ms;
             Intent battery_status = main_activity.registerReceiver(null, battery_ifilter);
@@ -1923,70 +1884,14 @@ public class DrawPreview {
             els_temperature_string = temperature > 0 ? String.format(Locale.US, "%.0f\u00B0C", temperature / 10.0f) : null;
         }
         if( els_temperature_string != null ) {
-            if( line2.length() > 0 )
-                line2.append(sep);
-            line2.append(els_temperature_string);
+            if( line.length() > 0 )
+                line.append(" \u00B7 ");
+            line.append(els_temperature_string);
         }
-
-        String line3 = null;
-        if( status != null && status.stabilizing ) {
-            String tracking;
-            switch( status.tracking_status ) {
-                case net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_GOOD:
-                    tracking = "tracking good";
-                    break;
-                case net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_WEAK:
-                    tracking = "tracking weak";
-                    break;
-                case net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_LOST:
-                    tracking = "tracking lost";
-                    warning = true;
-                    break;
-                default:
-                    tracking = "starting";
-                    break;
-            }
-            StringBuilder b = new StringBuilder("Stabilizing");
-            if( status.stabilize_mode == net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.AUTO && status.auto_mode >= 0 )
-                b.append(" (Auto: ").append(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.name(status.auto_mode)).append(")");
-            else if( status.stabilize_mode != net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.STANDARD )
-                b.append(" (").append(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.name(status.stabilize_mode)).append(")");
-            b.append(sep).append(tracking);
-            if( status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_TRACKED )
-                b.append(sep).append("locked");
-            else if( status.target_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.TARGET_PREDICTED )
-                b.append(sep).append("lock: point unclear");
-            else if( status.stabilize_mode == net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.LOCK )
-                b.append(sep).append("tap to lock");
-            if( status.tracking_points > 0 )
-                b.append(sep).append(status.tracking_points).append(" pts");
-            if( status.analysis_ms >= 0.0f )
-                b.append(sep).append(String.format(Locale.US, "track %.0f ms", status.analysis_ms));
-            if( status.readout_ms > 0.0f )
-                b.append(sep).append(String.format(Locale.US, "rs %.0f ms", status.readout_ms));
-            else if( status.readout_ms == 0.0f )
-                b.append(sep).append("rs guessed");
-            if( !Float.isNaN(status.horizon_deg) )
-                b.append(sep).append(String.format(Locale.US, "level %+.1f\u00B0", status.horizon_deg));
-            if( status.late_frames > 0 ) // the analysis couldn't keep up
-                b.append(sep).append(status.late_frames).append(" late");
-            if( status.correction_used < 0.99f )
-                b.append(sep).append("at edge");
-            // the analysis cut back to keep up, or because the phone is warm
-            boolean warm = status.thermal_status >= net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.THERMAL_MODERATE;
-            if( status.load_level == net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.LEVEL_LIGHT )
-                b.append(sep).append(warm ? "warm: light analysis" : "light analysis");
-            else if( status.load_level == net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.LEVEL_MINIMUM )
-                b.append(sep).append(warm ? "hot: half-rate analysis" : "half-rate analysis");
-            if( status.thermal_status >= net.sourceforge.opencamera.cameracontroller.ElsLoadGovernor.THERMAL_SEVERE )
-                warning = true;
-            line3 = b.toString();
-        }
-
-        els_hud_line1 = line1.length() > 0 ? line1.toString() : null;
-        els_hud_line2 = line2.length() > 0 ? line2.toString() : null;
-        els_hud_line3 = line3;
-        els_hud_warning = warning;
+        els_hud_line1 = line.length() > 0 ? line.toString() : null;
+        els_hud_line2 = null;
+        els_hud_line3 = null;
+        els_hud_warning = false;
     }
 
     /** ELS: with stabilization on, marks the part of the preview that will be recorded (the
@@ -2039,24 +1944,6 @@ public class DrawPreview {
         p.setPathEffect(null);
         p.setStyle(Paint.Style.FILL);
         p.setAlpha(255);
-        boolean locked = false;
-        if( preview.isVideoRecording() ) {
-            CameraController.ElsStatus status = camera_controller.getElsStatus();
-            locked = status != null && status.tracking_status == net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator.STATUS_GOOD;
-        }
-        String label = locked ? "ELS CROP \u00B7 LOCKED" : "ELS CROP";
-        p.setTextSize(10 * scale_font);
-        p.setTypeface(Typeface.DEFAULT_BOLD);
-        p.setLetterSpacing(0.08f);
-        float text_w = p.measureText(label);
-        float pad_x = 7 * scale_dp, pad_y = 3 * scale_dp;
-        float label_left = left + 8 * scale_dp, label_top = top + 8 * scale_dp;
-        Paint.FontMetrics fm = p.getFontMetrics();
-        temp_rectf.set(label_left, label_top, label_left + text_w + 2 * pad_x, label_top + (fm.descent - fm.ascent) + 2 * pad_y);
-        p.setColor(Color.argb(140, 0, 0, 0));
-        canvas.drawRoundRect(temp_rectf, 4 * scale_dp, 4 * scale_dp, p);
-        p.setColor(ELS_GOLD);
-        canvas.drawText(label, label_left + pad_x, label_top + pad_y - fm.ascent, p);
         p.setLetterSpacing(0.0f); // reset
         p.setTypeface(Typeface.DEFAULT); // reset
         p.setStrokeWidth(stroke_width); // reset
@@ -2319,14 +2206,11 @@ public class DrawPreview {
                     applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.screen_lock_message_1), color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
                     pixels_offset_y += text_y;
                 }
-                if( !preview.isVideoRecordingPaused() || ((int)(time_ms / 500)) % 2 == 0 ) { // if video is paused, then flash the video time
-                    applicationInterface.drawTextWithBackground(canvas, p, time_s, color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
-                    pixels_offset_y += text_y;
-                }
+                // ELS: the recording time is shown in the top bar, not on the preview
                 if( show_els_hud_pref && !preview.isVideoRecordingPaused() ) {
                     // ELS: HUD above the recording time, written bottom to top
                     updateElsHud(time_ms);
-                    int hud_color = els_hud_warning ? Color.YELLOW : Color.WHITE;
+                    int hud_color = Color.WHITE;
                     p.setTextSize(11 * scale_font + 0.5f); // convert dps to pixels
                     if( els_hud_line3 != null ) {
                         applicationInterface.drawTextWithBackground(canvas, p, els_hud_line3, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
