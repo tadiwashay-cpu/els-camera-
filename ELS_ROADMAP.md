@@ -247,7 +247,21 @@ for shadows (gain at most 1.7, faded out below about 3% brightness, where it wou
 are no halos at edges. Gains ease over about 0.3 s. The stabilized shaders read it from a 128x9
 texture (two reads a pixel); it is skipped when the frame rate guard lightens the work.
 
-Next: skin/sky protection, then temporal noise reduction.
+Brighter (Dec 2026, after testing at night): adaptive brightness now goes 85% of the way to a
+middle grey of 0.45 (was 60% to 0.42), limited to gamma 0.55 (was 0.72). The extra limit for
+nearly black frames now eases in between a middle of 0.10 and 0.03 (gamma 0.55 to 0.68)
+instead of switching at one value. Local brightness lifts shadows 45% of the way (was 35%),
+gain at most 1.8.
+
+Step 3 done (Dec 2026): natural skin and sky (ElsSkinSky, JVM-tested in ElsSkinSkyTest), its own
+setting in Settings > Video, applied in every ELS shader. Skin, light or dark, has nearly the
+same hue, so the mask is hue (about 124 degrees in Cb/Cr) plus colourfulness relative to
+brightness, not too dark or bright. Skin keeps 30% of a saturation change and 40% of a
+contrast or tone-curve change, and is warmed very slightly. Sky is a fairly bright blue hue:
+10% more colour and 3% deeper. Position isn't used, as which way is up depends on how the
+phone is held. The shader code is built from the same Java constants that are tested.
+
+Next: temporal noise reduction (the stronger brightening makes night noise more visible).
 
 ## Phase 9 plan: light and colour engine (last phase)
 

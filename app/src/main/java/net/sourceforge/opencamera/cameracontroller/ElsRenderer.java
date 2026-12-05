@@ -93,6 +93,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final boolean PREF_HIGHLIGHTS_DEFAULT = true;
     public static final String PREF_LOCAL_TONE = "preference_els_local_tone";
     public static final boolean PREF_LOCAL_TONE_DEFAULT = true;
+    public static final String PREF_SKIN_SKY = "preference_els_skin_sky";
+    public static final boolean PREF_SKIN_SKY_DEFAULT = true;
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -163,6 +165,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uBlack;\n" +
             "uniform float uGamma;\n" +
             "uniform float uHiRoll;\n" +
+            "uniform float uSkinSky;\n" +
             "void main() {\n" +
             "    vec3 c = texture2D(sTex, vTex).rgb;\n" +
             "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
@@ -183,16 +186,23 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    c.g -= uTint;\n" +
             "    // Phase 9 adaptive brightness: black point and gamma, eased like the eye adapts\n" +
             "    c = pow(clamp((c - uBlack) / (1.0 - uBlack), 0.0, 1.0), vec3(uGamma));\n" +
+            ElsSkinSky.SHADER +
             "    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
             "    float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n" +
             "    // vibrance: lift dull colours more than colours that are already strong\n" +
             "    float amount = uSat + uVib * (1.0 - clamp(chroma * 2.0, 0.0, 1.0));\n" +
+            "    // skin keeps most of its natural colour; sky gets a little more\n" +
+            "    amount = mix(amount, 1.0 + (amount - 1.0) * " + ElsSkinSky.SKIN_KEEP_SAT + ", skin) + " + ElsSkinSky.SKY_SAT + " * sky;\n" +
             "    c = mix(vec3(luma), c, amount);\n" +
-            "    c = clamp((c - 0.5) * uContrast + 0.5, 0.0, 1.0);\n" +
+            "    float contrast = mix(uContrast, 1.0 + (uContrast - 1.0) * " + ElsSkinSky.SKIN_KEEP_CONTRAST + ", skin);\n" +
+            "    c = clamp((c - 0.5) * contrast + 0.5, 0.0, 1.0);\n" +
+            "    c *= 1.0 - " + ElsSkinSky.SKY_DEEPEN + " * sky;\n" +
+            "    c.r += " + ElsSkinSky.SKIN_WARM_R + " * skin;\n" +
+            "    c.b -= " + ElsSkinSky.SKIN_WARM_B + " * skin;\n" +
             "    // tone curve: blend towards a smooth S-curve (uTone > 0) or away from it (uTone < 0),\n" +
             "    // which unlike linear contrast never clips the shadows or highlights\n" +
             "    vec3 s = c * c * (3.0 - 2.0 * c);\n" +
-            "    c = mix(c, s, uTone);\n" +
+            "    c = mix(c, s, uTone * mix(1.0, " + ElsSkinSky.SKIN_KEEP_TONE + ", skin));\n" +
             "    // Phase 9 highlight roll-off: colours fade towards white as they near clipping,\n" +
             "    // instead of turning into flat cyan or yellow patches\n" +
             "    float peak = max(c.r, max(c.g, c.b));\n" +
@@ -257,6 +267,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uBlack;\n" +
             "uniform float uGamma;\n" +
             "uniform float uHiRoll;\n" +
+            "uniform float uSkinSky;\n" +
             LOCAL_TONE_UNIFORMS +
             "void main() {\n" +
             "    float y = texture2D(sTex, vTex).r;\n" +
@@ -416,6 +427,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private int gridTexture = 0;
     private byte[] uploadedGrid = null; // GL thread
     private int wpGridLoc, wpLocalLoc;
+    private volatile boolean skinSky = false;
+    private int uSkinSkyLoc, wpSkinSkyLoc;
 
     private int program = 0;
     private int oesTexture = 0;
@@ -874,10 +887,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     }
 
     /** Phase 9 light options. Call before recording starts. */
-    public void setLightOptions(boolean adaptive, boolean highlights, boolean local) {
+    public void setLightOptions(boolean adaptive, boolean highlights, boolean local, boolean skin_sky) {
         this.adaptiveLight = adaptive;
         this.highlightRollOff = highlights;
         this.localToneOn = local;
+        this.skinSky = skin_sky;
     }
 
     /** The adaptive brightness gamma in use (1 is no change), for the logs. */
@@ -1070,6 +1084,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         uBlackLoc = GLES20.glGetUniformLocation(program, "uBlack");
         uGammaLoc = GLES20.glGetUniformLocation(program, "uGamma");
         uHiRollLoc = GLES20.glGetUniformLocation(program, "uHiRoll");
+        uSkinSkyLoc = GLES20.glGetUniformLocation(program, "uSkinSky");
 
         positionBuffer = toFloatBuffer(POSITIONS);
         texCoordBuffer = toFloatBuffer(TEXCOORDS);
@@ -1143,6 +1158,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1f(uBlackLoc, 0.0f);
             GLES20.glUniform1f(uGammaLoc, 1.0f);
             GLES20.glUniform1f(uHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
+            GLES20.glUniform1f(uSkinSkyLoc, skinSky ? 1.0f : 0.0f);
 
             GLES20.glEnableVertexAttribArray(aPositionLoc);
             GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, 8, positionBuffer);
@@ -1292,6 +1308,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         wpBlackLoc = GLES20.glGetUniformLocation(warpProgram, "uBlack");
         wpGammaLoc = GLES20.glGetUniformLocation(warpProgram, "uGamma");
         wpHiRollLoc = GLES20.glGetUniformLocation(warpProgram, "uHiRoll");
+        wpSkinSkyLoc = GLES20.glGetUniformLocation(warpProgram, "uSkinSky");
         wpGridLoc = GLES20.glGetUniformLocation(warpProgram, "sGrid");
         wpLocalLoc = GLES20.glGetUniformLocation(warpProgram, "uLocal");
         {
@@ -1852,6 +1869,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1f(wpBlackLoc, black);
             GLES20.glUniform1f(wpGammaLoc, gamma);
             GLES20.glUniform1f(wpHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
+            GLES20.glUniform1f(wpSkinSkyLoc, skinSky ? 1.0f : 0.0f);
             byte[] grid = localToneOn ? localTone.getGrid() : null;
             // skipped too when the phone can't keep up (two extra texture reads a pixel)
             boolean use_grid = grid != null && gridTexture != 0 && !lightenFilter();

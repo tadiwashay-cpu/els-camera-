@@ -26,7 +26,7 @@ public class ElsToneTest {
     @Test
     public void normalSceneIsLeftAlone() {
         ElsToneAdapter tone = new ElsToneAdapter();
-        tone.measure(frame(0, 215), W, H); // middle about 0.42
+        tone.measure(frame(0, 230), W, H); // middle about 0.45
         tone.update(0);
         assertEquals(1.0f, tone.getGamma(), 0.05f);
         assertEquals(0.0f, tone.getBlack(), 0.001f);
@@ -38,11 +38,11 @@ public class ElsToneTest {
         tone.measure(frame(0, 80), W, H); // a night scene: middle about 0.16
         tone.update(0);
         float g = tone.getGamma();
-        assertTrue("dark scene should be brightened, gamma " + g, g < 0.9f);
-        assertTrue("but not past the limit, gamma " + g, g >= 0.72f - 1e-4f);
-        // middle grey after the curve: brighter, but still darker than a day scene
+        assertTrue("dark scene should be brightened, gamma " + g, g < 0.7f);
+        assertTrue("but not past the limit, gamma " + g, g >= 0.55f - 1e-4f);
+        // middle grey after the curve: clearly brighter, but still a little darker than a day scene
         double mid = Math.pow(0.16, g);
-        assertTrue("mid " + mid, mid > 0.2 && mid < 0.42);
+        assertTrue("mid " + mid, mid > 0.3 && mid < 0.45);
     }
 
     @Test
@@ -50,7 +50,12 @@ public class ElsToneTest {
         ElsToneAdapter tone = new ElsToneAdapter();
         tone.measure(frame(0, 18), W, H);
         tone.update(0);
-        assertTrue(tone.getGamma() >= 0.85f - 1e-4f);
+        ElsToneAdapter dark = new ElsToneAdapter();
+        dark.measure(frame(0, 80), W, H);
+        dark.update(0);
+        // a higher gamma is less lift: nearly black frames are mostly noise
+        assertTrue(tone.getGamma() + " vs " + dark.getGamma(), tone.getGamma() > dark.getGamma() + 0.05f);
+        assertTrue(tone.getGamma() >= 0.55f);
     }
 
     @Test
@@ -66,7 +71,7 @@ public class ElsToneTest {
         ElsToneAdapter tone = new ElsToneAdapter();
         tone.measure(frame(120, 255), W, H);
         tone.update(0);
-        assertTrue(tone.getGamma() > 1.0f && tone.getGamma() <= 1.08f + 1e-4f);
+        assertTrue("gamma " + tone.getGamma(), tone.getGamma() > 1.0f && tone.getGamma() <= 1.08f + 1e-4f);
     }
 
     /** Frames to move most of the way (90%) from one scene's setting to another's. */

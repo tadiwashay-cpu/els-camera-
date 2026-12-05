@@ -28,10 +28,10 @@ public class ElsLocalTone {
     public static final float GAIN_SCALE = 2.0f;
 
     /** How far towards middle grey: shadows and highlights (0 none, 1 all the way). */
-    static final float SHADOW_STRENGTH = 0.35f;
+    static final float SHADOW_STRENGTH = 0.45f;
     static final float HIGHLIGHT_STRENGTH = 0.1f;
     static final float MIN_GAIN = 0.8f;
-    static final float MAX_GAIN = 1.7f;
+    static final float MAX_GAIN = 1.8f;
     /** Below this local brightness the lift is faded out (mostly noise down there). */
     static final float NOISE_FLOOR = 0.02f;
     static final float NOISE_FULL = 0.07f;

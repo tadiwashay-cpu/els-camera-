@@ -92,6 +92,13 @@
         />
 
     <CheckBoxPreference
+        android:key="preference_els_skin_sky"
+        android:title="@string/preference_els_skin_sky"
+        android:summary="@string/preference_els_skin_sky_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
         android:key="preference_els_hud"
         android:title="@string/preference_els_hud"
         android:summary="@string/preference_els_hud_summary"

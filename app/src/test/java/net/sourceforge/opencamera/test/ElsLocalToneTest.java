@@ -42,7 +42,7 @@ public class ElsLocalToneTest {
         float ground = local.gainAt(0.5f, 0.2f, 30 / 255.0f);
         float sky = local.gainAt(0.5f, 0.8f, 200 / 255.0f);
         assertTrue("ground gain " + ground, ground > 1.3f);
-        assertTrue("ground gain " + ground, ground <= 1.7f + 0.01f);
+        assertTrue("ground gain " + ground, ground <= 1.8f + 0.01f);
         assertTrue("sky gain " + sky, sky <= 1.0f && sky > 0.85f);
         // the sky isn't blown out by the lift
         assertTrue(200 * sky <= 200.5f);

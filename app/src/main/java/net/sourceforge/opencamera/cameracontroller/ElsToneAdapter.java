@@ -15,11 +15,13 @@ package net.sourceforge.opencamera.cameracontroller;
  */
 public class ElsToneAdapter {
     /** Middle grey to aim for (gamma-encoded, 0-1). */
-    static final float TARGET_MEDIAN = 0.42f;
+    static final float TARGET_MEDIAN = 0.45f;
     /** How much of the way to the target to go: 1 would make every scene equally bright. */
-    static final float STRENGTH = 0.6f;
-    static final float MIN_GAMMA = 0.72f; // the most a dark frame is lifted
-    static final float MIN_GAMMA_VERY_DARK = 0.85f; // ... when it is nearly black: mostly noise
+    static final float STRENGTH = 0.85f;
+    static final float MIN_GAMMA = 0.55f; // the most a dark frame is lifted
+    static final float MIN_GAMMA_VERY_DARK = 0.68f; // ... when it is nearly black: mostly noise
+    /** The limit moves from MIN_GAMMA_VERY_DARK to MIN_GAMMA as the middle goes between these. */
+    static final float VERY_DARK = 0.03f, DARK = 0.10f;
     static final float MAX_GAMMA = 1.08f; // the most a bright frame is darkened
     static final float MAX_BLACK = 0.06f;
     /** Seconds to settle: towards a darker picture (the scene got brighter), and towards a
@@ -84,7 +86,8 @@ public class ElsToneAdapter {
         median = Math.max(0.005f, Math.min(0.995f, median));
         float full = (float)(Math.log(TARGET_MEDIAN) / Math.log(median));
         float gamma = 1.0f + STRENGTH * (full - 1.0f);
-        float min_gamma = median < 0.06f ? MIN_GAMMA_VERY_DARK : MIN_GAMMA;
+        float t = Math.max(0.0f, Math.min(1.0f, (median - VERY_DARK) / (DARK - VERY_DARK)));
+        float min_gamma = MIN_GAMMA_VERY_DARK + (MIN_GAMMA - MIN_GAMMA_VERY_DARK) * t;
         gamma = Math.max(min_gamma, Math.min(MAX_GAMMA, gamma));
         return new float[]{black, gamma};
     }
