@@ -261,6 +261,24 @@ contrast or tone-curve change, and is warmed very slightly. Sky is a fairly brig
 10% more colour and 3% deeper. Position isn't used, as which way is up depends on how the
 phone is held. The shader code is built from the same Java constants that are tested.
 
+Smoothness, quality and other phones (Dec 2026, after testing):
+- Frame rate fell to 24-25 fps indoors: the camera was allowed to slow to 15 fps in low light.
+  Now steady 30 fps by default (Settings > Video > Steady frame rate at night); the GPU stage
+  brightens dark scenes instead. This also helps fast movement (less blur per frame).
+- Lag at the start of each recording on the 12C: the frame rate guard took about 3 s to step
+  down each time. Once a capture size has needed the lighter work, later recordings start with
+  it.
+- More than 1080p: the camera menu shows 16:9 sizes up to four (720P, 1080P, 1440P, 4K; other
+  shapes stay in Settings). Sizes between camcorder profiles (1440p) used the bitrate of the
+  profile below; every size now gets at least 0.3 bits a pixel (1440p30 about 33 Mbps), capped
+  by the H.264 encoder's limit and 100 Mbps.
+- 4K60 and OIS phones: a 30 / 60 FPS choice in the menu when the size can record at 60 fps.
+  The stored-frame memory now follows the phone's RAM (104 MB under 6 GB, 224 MB at 6 GB,
+  320 MB at 8 GB+), so 4K can be stabilized (it was refused at 104 MB) with a usable lookahead.
+  With ELS stabilization on, OIS is switched on: the lens removes small fast shake and the blur
+  within frames, ELS the larger motion it measures from the picture.
+- Phones without 2K capture already capture at the recording size; the guard covers weak GPUs.
+
 Next: temporal noise reduction (the stronger brightening makes night noise more visible).
 
 ## Phase 9 plan: light and colour engine (last phase)

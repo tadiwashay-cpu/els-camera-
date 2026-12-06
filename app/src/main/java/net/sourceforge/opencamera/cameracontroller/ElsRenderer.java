@@ -95,6 +95,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final boolean PREF_LOCAL_TONE_DEFAULT = true;
     public static final String PREF_SKIN_SKY = "preference_els_skin_sky";
     public static final boolean PREF_SKIN_SKY_DEFAULT = true;
+    /** Keep video at its full frame rate in low light (rather than letting it drop to 15 fps). */
+    public static final String PREF_STEADY_FPS = "preference_els_steady_fps";
+    public static final boolean PREF_STEADY_FPS_DEFAULT = true;
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -105,7 +108,27 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     /** Whether frames of this size fit in the memory for stabilization (they don't for 4K). */
     public static boolean canStabilizeSize(int width, int height) {
-        return (1L + EXTRA_SLOTS) * 4L * width * height <= FRAME_MEMORY_BUDGET;
+        return (1L + EXTRA_SLOTS) * 4L * width * height <= frameMemoryBudget;
+    }
+
+    /** Sets the memory for stored frames from the phone's RAM: phones with more RAM can hold
+     *  4K frames (with a useful lookahead at 60 fps). Call once, early (any thread). */
+    public static void configureFrameMemory(android.content.Context context) {
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if( am == null || am.isLowRamDevice() )
+                return;
+            android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+            am.getMemoryInfo(info);
+            long gb = info.totalMem / (1000L * 1000L * 1000L); // marketed sizes, e.g. 6 GB
+            long budget = gb >= 8 ? 320L * 1024L * 1024L : gb >= 6 ? 224L * 1024L * 1024L : FRAME_MEMORY_BUDGET;
+            if( budget != frameMemoryBudget )
+                Log.d(TAG, "frame memory budget " + (budget >> 20) + " MB (RAM " + gb + " GB)");
+            frameMemoryBudget = budget;
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to read the phone's memory: " + e);
+        }
     }
 
     // not defined in EGL14: EGL_RECORDABLE_ANDROID tells EGL the surface feeds a video encoder
@@ -375,7 +398,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private static final int ANALYSIS_WIDTH = 640; // must be a multiple of 4
     // GPU memory for stored frames: 7 RGBA frames at 2560x1440 (OpenGL ES 2), or 18 compact ones
     // (OpenGL ES 3: luma plus half-size colour, 1.5 bytes a pixel), enough for a 0.5 s lookahead
-    private static final long FRAME_MEMORY_BUDGET = 104L * 1024L * 1024L;
+    private static final long FRAME_MEMORY_BUDGET = 104L * 1024L * 1024L; // phones under 6 GB
+    private static volatile long frameMemoryBudget = FRAME_MEMORY_BUDGET;
     /** Stored frames beyond the lookahead: the frame arriving, the frame whose grey copy is on its
      *  way back from the GPU, and the frame being analysed.
      */
@@ -880,6 +904,24 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTER;
     }
 
+    /** Starts the recording with the lighter work (see ElsFrameRateGuard.startAt). Call before
+     *  recording starts. */
+    public void startLighter() {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                rateGuard.startAt(ElsFrameRateGuard.LEVEL_LIGHTER);
+                guardLevel = rateGuard.getLevel();
+            }
+        });
+        guardLevel = Math.max(guardLevel, ElsFrameRateGuard.LEVEL_LIGHTER);
+    }
+
+    /** Whether the lighter work was needed in this recording. */
+    public boolean neededLighter() {
+        return guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTER;
+    }
+
     /** True if this recording couldn't keep up even with lighter work, while capturing bigger
      *  than the recording: later recordings should capture at the recording size. */
     public boolean captureTooSlow() {
@@ -1229,7 +1271,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         int chromaW = (inW + 1) / 2, chromaH = (inH + 1) / 2;
         long frameBytes = compact ? (long)inW * inH + 2L * chromaW * chromaH : 4L * inW * inH;
         int wantLookahead = Math.max(2, (int)Math.round(frameRate * mode.lookaheadSeconds));
-        int slots = (int)Math.min(wantLookahead + EXTRA_SLOTS, FRAME_MEMORY_BUDGET / frameBytes);
+        int slots = (int)Math.min(wantLookahead + EXTRA_SLOTS, frameMemoryBudget / frameBytes);
         if( slots < 1 + EXTRA_SLOTS || !canStabilizeSize(inW, inH) )
             throw new RuntimeException("frames too large to store: " + inW + " x " + inH);
         int lookahead = slots - EXTRA_SLOTS;

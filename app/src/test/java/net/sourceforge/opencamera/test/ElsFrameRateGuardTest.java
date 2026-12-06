@@ -66,6 +66,15 @@ public class ElsFrameRateGuardTest {
     }
 
     @Test
+    public void startsLighterWhenAlreadyKnown() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.startAt(ElsFrameRateGuard.LEVEL_LIGHTER);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, guard.getLevel());
+        // keeps up from the first frame: stays there, never back to normal
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, new double[1], new long[2], 10, 30, 30));
+    }
+
+    @Test
     public void briefHiccupIsIgnored() {
         ElsFrameRateGuard guard = new ElsFrameRateGuard();
         double[] time = new double[1];

@@ -81,4 +81,10 @@ public class ElsFrameRateGuard {
     public int getLevel() {
         return level;
     }
+
+    /** Starts at a level already found to be needed (in an earlier recording on this phone), so
+     *  the start of the recording isn't slow while the guard finds it again. */
+    public void startAt(int level) {
+        this.level = Math.max(this.level, Math.min(level, LEVEL_LIGHTEST));
+    }
 }

@@ -1234,8 +1234,10 @@ public class ElsCameraUI {
         final SharedPreferences sp = prefs();
 
         // first row: video resolution, or the photo timer
-        if( video )
+        if( video ) {
             addVideoResolutions(preview);
+            addFrameRates(preview);
+        }
         else
             addTimerChoice(sp);
 
@@ -1358,6 +1360,50 @@ public class ElsCameraUI {
         }
     }
 
+    /** Whether a size description ("1920x1080 ...") is 16:9. */
+    private static boolean isWide(String description) {
+        try {
+            String size = description.split(" ")[0];
+            int x = size.indexOf('x');
+            int w = Integer.parseInt(size.substring(0, x));
+            int h = Integer.parseInt(size.substring(x + 1));
+            return Math.abs(Math.max(w, h) / (double)Math.min(w, h) - 16.0 / 9.0) < 0.02;
+        }
+        catch(RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** A 30 / 60 FPS choice, when the current video size can record at 60 fps. */
+    private void addFrameRates(final Preview preview) {
+        String fps_pref = main_activity.getApplicationInterface().getVideoFPSPref();
+        if( !"default".equals(fps_pref) && !"30".equals(fps_pref) && !"60".equals(fps_pref) )
+            return; // another rate chosen in Settings (or slow motion): leave it there
+        if( preview.fpsIsHighSpeed("60") )
+            return; // 60 fps only as high speed video: not for normal recording
+        String current = preview.getVideoQualityHander().getCurrentVideoQuality();
+        if( current == null || !preview.getSupportedVideoQuality("60").contains(current) )
+            return;
+        final boolean sixty = "60".equals(fps_pref);
+        menu_panel.addView(pillChooser(new String[]{"30 FPS", "60 FPS"}, sixty ? 1 : 0, new Pick() {
+            @Override
+            public void pick(int index) {
+                if( (index == 1) == sixty )
+                    return;
+                prefs().edit().putString(PreferenceKeys.getVideoFPSPreferenceKey(preview.getCameraId(),
+                        main_activity.getApplicationInterface().getCameraIdSPhysicalPref()), index == 1 ? "60" : "default").apply();
+                main_activity.updateForSettings(true, "", false, false);
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if( menu_open )
+                            buildMenuContent();
+                    }
+                }, 600);
+            }
+        }), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
     private void addVideoResolutions(final Preview preview) {
         String fps_pref = main_activity.getApplicationInterface().getVideoFPSPref();
         List<String> qualities = preview.getSupportedVideoQuality(fps_pref);
@@ -1365,17 +1411,24 @@ public class ElsCameraUI {
             qualities = preview.getVideoQualityHander().getSupportedVideoQuality();
         if( qualities.isEmpty() )
             return;
-        // sorted high to low: show up to the three largest distinct sizes, smallest first
+        // sorted high to low: show up to four distinct 16:9 sizes (720P, 1080P, 1440P, 4K),
+        // smallest first. Other shapes stay in Settings. If there are no 16:9 sizes, the largest
+        // three of any shape
         final List<String> shown = new ArrayList<>();
         List<String> labels = new ArrayList<>();
-        for(String q : qualities) {
-            String l = resolutionLabel(preview.getCamcorderProfileDescriptionShort(q));
-            if( !labels.contains(l) ) {
-                labels.add(l);
-                shown.add(q);
+        for(int pass = 0; pass < 2 && shown.isEmpty(); pass++) {
+            for(String q : qualities) {
+                String description = preview.getCamcorderProfileDescriptionShort(q);
+                if( pass == 0 && !isWide(description) )
+                    continue;
+                String l = resolutionLabel(description);
+                if( !labels.contains(l) ) {
+                    labels.add(l);
+                    shown.add(q);
+                }
+                if( shown.size() == (pass == 0 ? 4 : 3) )
+                    break;
             }
-            if( shown.size() == 3 )
-                break;
         }
         Collections.reverse(shown);
         Collections.reverse(labels);

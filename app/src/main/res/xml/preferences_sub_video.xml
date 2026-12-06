@@ -92,6 +92,13 @@
         />
 
     <CheckBoxPreference
+        android:key="preference_els_steady_fps"
+        android:title="@string/preference_els_steady_fps"
+        android:summary="@string/preference_els_steady_fps_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
         android:key="preference_els_skin_sky"
         android:title="@string/preference_els_skin_sky"
         android:summary="@string/preference_els_skin_sky_summary"

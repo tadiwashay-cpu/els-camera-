@@ -3767,6 +3767,19 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     Log.d(TAG, "bitrate invalid format, can't parse to int: " + bitrate_value);
             }
         }
+        if( bitrate_value.equals("default") && !video_high_speed && video_profile.videoFrameWidth > 0 && video_profile.videoFrameHeight > 0 ) {
+            // ELS: sizes between the camcorder profiles (such as 1440p) get the bitrate of the
+            // profile below them, which is too low for the extra detail. Give every size at least
+            // 0.3 bits a pixel (1080p30 about 19 Mbps, 1440p30 33, 4K30 75), at most 100 Mbps
+            double fps = video_profile.videoFrameRate > 0 ? video_profile.videoFrameRate : 30;
+            long min_bitrate = (long)(0.3 * video_profile.videoFrameWidth * video_profile.videoFrameHeight * fps);
+            min_bitrate = Math.min(min_bitrate, Math.min(100000000L, maxEncoderBitrate()));
+            if( video_profile.videoBitRate < min_bitrate ) {
+                if( MyDebug.LOG )
+                    Log.d(TAG, "raise bitrate from " + video_profile.videoBitRate + " to " + min_bitrate);
+                video_profile.videoBitRate = (int)min_bitrate;
+            }
+        }
         final int min_high_speed_bitrate_c = 4*14000000;
         if( video_high_speed && video_profile.videoBitRate < min_high_speed_bitrate_c ) {
             video_profile.videoBitRate = min_high_speed_bitrate_c;
@@ -4922,6 +4935,29 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     /** ELS: a range that reaches the video frame rate but may fall to 15 fps (never lower) in
      *  low light, or null if the camera has none.
      */
+    /** ELS: the highest bitrate the phone's H.264 encoders accept (some budget encoders take
+     *  less than a higher resolution would like). Long.MAX_VALUE if unknown. */
+    private static long maxEncoderBitrate() {
+        long best = 0;
+        try {
+            for(android.media.MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if( !info.isEncoder() )
+                    continue;
+                for(String type : info.getSupportedTypes()) {
+                    if( !type.equalsIgnoreCase(android.media.MediaFormat.MIMETYPE_VIDEO_AVC) )
+                        continue;
+                    android.media.MediaCodecInfo.VideoCapabilities caps = info.getCapabilitiesForType(type).getVideoCapabilities();
+                    if( caps != null )
+                        best = Math.max(best, caps.getBitrateRange().getUpper());
+                }
+            }
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to read encoder bitrates: " + e);
+        }
+        return best > 0 ? best : Long.MAX_VALUE;
+    }
+
     public static int [] chooseLowLightVideoFps(List<int []> fps_ranges, int video_frame_rate) {
         int [] best = null;
         for(int [] r : fps_ranges) {
@@ -5027,7 +5063,17 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 Log.d(TAG, "preview_too_dark? " + preview_too_dark);
                 Log.d(TAG, "fps_value: " + fps_value);
             }
-            if( fps_value.equals("default") && using_android_l ) {
+            boolean steady_fps = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext()).getBoolean(
+                    net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STEADY_FPS,
+                    net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STEADY_FPS_DEFAULT);
+            if( fps_value.equals("default") && using_android_l && steady_fps ) {
+                // ELS: keep the full frame rate in low light too (smooth fast movement); the
+                // GPU stage brightens dark scenes instead
+                selected_fps = matchPreviewFpsToVideo(fps_ranges, (int)(profile.videoCaptureRate*1000));
+                if( MyDebug.LOG )
+                    Log.d(TAG, "camera2 default fps video, steady range: " + Arrays.toString(selected_fps));
+            }
+            else if( fps_value.equals("default") && using_android_l ) {
                 // ELS: let the frame rate drop (to 15 fps) in low light, so each frame can be
                 // exposed for longer and night video isn't dark, as stock cameras do. If the
                 // camera has no such range, leave it to the camera as before.

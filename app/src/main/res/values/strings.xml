@@ -1297,6 +1297,8 @@
     <string name="preference_els_highlights">Soft highlights</string>
     <string name="preference_els_highlights_summary">Bright areas fade gently to white instead of turning into flat patches of colour</string>
     <string name="preference_els_local_tone">Local brightness</string>
+    <string name="preference_els_steady_fps">Steady frame rate at night</string>
+    <string name="preference_els_steady_fps_summary">Keeps video at its full frame rate in low light, so fast movement stays smooth. Turn off to let it drop to 15 fps for a brighter picture</string>
     <string name="preference_els_skin_sky">Natural skin and sky</string>
     <string name="preference_els_skin_sky_summary">Keeps skin tones natural when colours are boosted, and gives skies a little more depth</string>
     <string name="preference_els_local_tone_summary">Lifts shadowed faces and ground without blowing out a bright sky. Works with ELS stabilization on</string>

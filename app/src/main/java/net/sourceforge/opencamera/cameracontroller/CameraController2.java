@@ -285,6 +285,8 @@ public class CameraController2 extends CameraController {
     private static final int ELS_MAX_CAPTURE_WIDTH = 2560;
     /** Capture sizes with this many pixels or more were too slow for the phone (see ElsFrameRateGuard). */
     private static final String ELS_SLOW_CAPTURE_PREF = "els_slow_capture_pixels";
+    /** Recordings capturing this many pixels or more start with the lighter work. */
+    private static final String ELS_LIGHTER_PREF = "els_lighter_capture_pixels";
     private static final float ELS_MAX_CAPTURE_SCALE = 1.5f;
     // ELS: {requested, reported} edge (sharpening) mode from the latest capture result that had
     // both, or null if none yet; lets us tell whether the camera honours EDGE_MODE_OFF
@@ -1134,6 +1136,7 @@ public class CameraController2 extends CameraController {
      */
     public CameraController2(Context context, int cameraId, String cameraIdSPhysical, Map<String, CameraFeaturesCache> camera_features_caches, final ErrorCallback preview_error_cb, final ErrorCallback camera_error_cb) throws CameraControllerException {
         super(cameraId);
+        ElsRenderer.configureFrameMemory(context); // ELS: phones with more RAM can stabilize 4K
         if( MyDebug.LOG ) {
             Log.d(TAG, "create new CameraController2: " + cameraId + " / " + cameraIdSPhysical);
             Log.d(TAG, "this: " + this);
@@ -1476,6 +1479,13 @@ public class CameraController2 extends CameraController {
         }
         stopElsThermalListener();
         if( renderer != null ) {
+            if( renderer.neededLighter() ) {
+                // start later recordings at this capture size (or bigger) with the lighter work
+                long pixels = renderer.getInputWidth() * (long)renderer.getInputHeight();
+                SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
+                if( pixels < sp.getLong(ELS_LIGHTER_PREF, Long.MAX_VALUE) )
+                    sp.edit().putLong(ELS_LIGHTER_PREF, pixels).apply();
+            }
             if( renderer.captureTooSlow() ) {
                 // this phone couldn't keep up with the bigger capture: use a smaller one from now on
                 long pixels = renderer.getInputWidth() * (long)renderer.getInputHeight();
@@ -1660,6 +1670,17 @@ public class CameraController2 extends CameraController {
         els_renderer = renderer;
         if( stabilizing )
             startElsThermalListener(renderer);
+        if( renderer.getInputWidth() * (long)renderer.getInputHeight()
+                >= PreferenceManager.getDefaultSharedPreferences(context).getLong(ELS_LIGHTER_PREF, Long.MAX_VALUE) ) {
+            Log.d(TAG, "ELS: this phone needed the lighter work at this size before, starting with it");
+            renderer.startLighter();
+        }
+        if( stabilizing && supports_optical_stabilization ) {
+            // OIS and ELS work together: the lens takes out the fast, small shake (and the blur
+            // it causes within each frame), ELS the larger, slower movement. ELS measures the
+            // motion from the picture itself, so it sees only what OIS left
+            previewBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+        }
         StringBuilder message = new StringBuilder("ELS");
         if( stabilizing )
             message.append(" stabilization on").append(stabilize_mode.id != ElsStabilizeMode.STANDARD ? " (" + stabilize_mode.name() + ")" : "");
