@@ -313,6 +313,17 @@ First diagnostics log from the 12C (1440p, Standard): fixes (Dec 2026).
 - The first analyses took 0.4-0.6 s (code not compiled yet): ElsWarmUp runs the analysis on
   made-up frames once when video mode opens.
 
+ELS memory setting (Dec 2026): Settings > Video > ELS memory. Auto (from the RAM, as before)
+or 128 MB to 2 GB, at most 45% of the phone's RAM (ElsFrameMemory, tested in
+ElsFrameMemoryTest). Each choice says what it is enough for, with the smoothest modes' half
+second of lookahead (and a 1440p Quality capture for 1080p): 128 MB up to 1440p 30 fps, 256 MB
+1440p 60, 512 MB 4K 60. The best for the biggest recording the camera offers is marked. A
+recording only takes what it needs; more only matters for the smooth modes at 1440p/60 fps
+and for stabilizing 4K at all. Android 14 doesn't let an app close others, so: choosing more
+than Auto asks the user to close background apps, and on opening video mode, if free memory is
+short of what ELS expects plus 300 MB, a message says so (once per run). Free memory and the
+setting are in the diagnostics header, the memory used in the "ELS setup" line.
+
 Next: another log from the 12C to check these; then the remaining Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)

@@ -1676,11 +1676,16 @@ public class CameraController2 extends CameraController {
         }
         els_renderer = renderer;
         net.sourceforge.opencamera.ElsDiagnostics.event("ELS setup: target " + target_fps + " fps, stabilize " + stabilizing
-                + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames, " + renderer.getStoredFrames() + " stored)" : "")
+                + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames, " + renderer.getStoredFrames() + " stored, memory "
+                        + (renderer.getFrameMemoryUsed() >> 20) + " MB of " + (renderer.getFrameMemoryWanted() >> 20) + " MB wanted)" : "")
                 + ", OIS " + (stabilizing && supports_optical_stabilization ? "on" : supports_optical_stabilization ? "camera default" : "none")
                 + ", camera EIS " + camera_settings.video_stabilization + ", noise reduction " + (stabilizing && want_noise_reduction));
-        if( stabilizing )
+        if( stabilizing ) {
             startElsThermalListener(renderer);
+            // for Settings > Video > ELS memory, and the low memory warning
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                    .putLong(ElsFrameMemory.LAST_NEED_PREF, renderer.getFrameMemoryWanted()).apply();
+        }
         if( renderer.getInputWidth() * (long)renderer.getInputHeight()
                 >= PreferenceManager.getDefaultSharedPreferences(context).getLong(ELS_LIGHTER_PREF, Long.MAX_VALUE) ) {
             Log.d(TAG, "ELS: this phone needed the lighter work at this size before, starting with it");

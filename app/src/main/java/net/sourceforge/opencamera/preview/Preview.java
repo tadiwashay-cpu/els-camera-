@@ -5125,8 +5125,12 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         if( MyDebug.LOG )
             Log.d(TAG, "switchVideo()");
         net.sourceforge.opencamera.ElsDiagnostics.event("switch " + (is_video ? "video -> photo" : "photo -> video") + (during_startup ? " (startup)" : ""));
-        if( !is_video ) // ELS: get the stabilization's analysis compiled before recording starts
+        if( !is_video ) {
+            // ELS: get the stabilization's analysis compiled before recording starts, and ask
+            // the user to close background apps if memory is short
             net.sourceforge.opencamera.cameracontroller.ElsWarmUp.start();
+            net.sourceforge.opencamera.cameracontroller.ElsFrameMemory.warnIfLow(getContext());
+        }
         if( camera_controller == null && during_startup ) {
             // if during_startup==false at least, we should allow switching to/from video mode if
             // camera failed to open (it may be that the failure to open is specific to video mode

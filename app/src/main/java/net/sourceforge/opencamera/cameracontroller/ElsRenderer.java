@@ -113,23 +113,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return (1L + EXTRA_SLOTS) * 4L * width * height <= frameMemoryBudget;
     }
 
-    /** Sets the memory for stored frames from the phone's RAM: phones with more RAM can hold
-     *  4K frames (with a useful lookahead at 60 fps). Call once, early (any thread). */
+    /** Sets the memory for stored frames: the user's choice in Settings > Video, or from the
+     *  phone's RAM (see ElsFrameMemory). Call before stabilization starts (any thread). */
     public static void configureFrameMemory(android.content.Context context) {
         try {
-            android.app.ActivityManager am = (android.app.ActivityManager)context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
-            if( am == null || am.isLowRamDevice() )
-                return;
-            android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
-            am.getMemoryInfo(info);
-            long gb = info.totalMem / (1000L * 1000L * 1000L); // marketed sizes, e.g. 6 GB
-            long budget = gb >= 8 ? 320L * 1024L * 1024L : gb >= 6 ? 224L * 1024L * 1024L : FRAME_MEMORY_BUDGET;
+            long budget = ElsFrameMemory.budget(context);
             if( budget != frameMemoryBudget )
-                Log.d(TAG, "frame memory budget " + (budget >> 20) + " MB (RAM " + gb + " GB)");
+                Log.d(TAG, "frame memory budget " + (budget >> 20) + " MB");
             frameMemoryBudget = budget;
         }
         catch(RuntimeException e) {
-            Log.e(TAG, "failed to read the phone's memory: " + e);
+            Log.e(TAG, "failed to set the frame memory: " + e);
         }
     }
 
@@ -447,7 +441,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      *  being analysed, one more when only every other frame is analysed, and a couple for the
      *  analysis thread being held up for a moment. With too few, frames get recorded before their
      *  motion is known ("late"): at 1440p on a Redmi 12C, 3 left half the frames late. */
-    private static final int TRANSIT_SLOTS = 8;
+    private static final int TRANSIT_SLOTS = ElsFrameMemory.TRANSIT_SLOTS;
     /** When memory is short, the lookahead is shortened to keep at least this many. */
     private static final int MIN_TRANSIT_SLOTS = 5;
     /** One frame analysed at a time: a frame waiting behind another would only arrive later, and
@@ -1114,6 +1108,18 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         return correctionFraction;
     }
 
+    private volatile long memoryWanted = 0, memoryUsed = 0;
+
+    /** Bytes this recording's stabilization wanted for stored frames (all of its lookahead). */
+    public long getFrameMemoryWanted() {
+        return memoryWanted;
+    }
+
+    /** Bytes it got (less than wanted if memory was short: a shorter lookahead). */
+    public long getFrameMemoryUsed() {
+        return memoryUsed;
+    }
+
     public int getStoredFrames() {
         int[] ring = ringFrame;
         return ring != null ? ring.length : 0;
@@ -1391,13 +1397,15 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         // plus half-size colour, 1.5 bytes a pixel instead of 4, so longer lookaheads fit
         compact = gles3;
         int chromaW = (inW + 1) / 2, chromaH = (inH + 1) / 2;
-        long frameBytes = compact ? (long)inW * inH + 2L * chromaW * chromaH : 4L * inW * inH;
+        long frameBytes = ElsFrameMemory.frameBytes(inW, inH, compact);
         int wantLookahead = Math.max(2, (int)Math.round(frameRate * mode.lookaheadSeconds));
         int slots = (int)Math.min(wantLookahead + TRANSIT_SLOTS, frameMemoryBudget / frameBytes);
         if( slots < 1 + EXTRA_SLOTS || !canStabilizeSize(inW, inH) )
             throw new RuntimeException("frames too large to store: " + inW + " x " + inH);
         int transit = Math.max(EXTRA_SLOTS, Math.max(slots - wantLookahead, Math.min(MIN_TRANSIT_SLOTS, slots - 2)));
         int lookahead = slots - transit;
+        memoryWanted = (wantLookahead + TRANSIT_SLOTS) * frameBytes;
+        memoryUsed = slots * frameBytes;
 
         warp = new ElsWarp(inW, inH, focalNorm, cropZoom);
         if( !warp.fits(ElsMath.identity()) )

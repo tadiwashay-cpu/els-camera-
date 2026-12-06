@@ -1,5 +1,6 @@
 package net.sourceforge.opencamera;
 
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
@@ -8,6 +9,14 @@ import android.preference.Preference;
 import android.preference.PreferenceGroup;
 import android.preference.PreferenceManager;
 import android.util.Log;
+
+import net.sourceforge.opencamera.cameracontroller.ElsFrameMemory;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class PreferenceSubVideo extends PreferenceSubScreen {
     private static final String TAG = "PreferenceSubVideo";
@@ -181,6 +190,17 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
 
         setupDependencies();
 
+        try {
+            setupElsFrameMemory(video_quality_string, video_fps, video_fps_high_speed);
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to set up ELS memory setting: " + e);
+            Preference pref = findPreference(ElsFrameMemory.PREF);
+            PreferenceGroup pg = (PreferenceGroup)this.findPreference("preferences_root");
+            if( pref != null && pg != null )
+                pg.removePreference(pref);
+        }
+
         if( MyDebug.LOG )
             Log.d(TAG, "onCreate done");
     }
@@ -241,5 +261,127 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
                 Log.d(TAG, "clicked video log: " + newValue + " enable_dependent: " + enable_dependent);
             dependent.setEnabled(enable_dependent);
         }
+    }
+
+    // ---------------------------------------------------------------- ELS memory
+
+    /** Recordings to describe each memory choice by, smallest need first: {height, fps}. */
+    private static final int [][] ELS_MEMORY_CASES = {{1440, 30}, {1440, 60}, {2160, 30}, {2160, 60}};
+
+    private String elsCaseName(int [] c) {
+        return (c[0] >= 2160 ? "4K" : c[0] + "p") + " " + c[1] + " fps";
+    }
+
+    /** What a memory budget is enough for. */
+    private String elsCoverage(long bytes) {
+        int covered = -1;
+        for(int i = 0; i < ELS_MEMORY_CASES.length; i++) {
+            if( ElsFrameMemory.bestNeed(ELS_MEMORY_CASES[i][0], ELS_MEMORY_CASES[i][1]) <= bytes )
+                covered = i;
+        }
+        if( covered < 0 )
+            return getString(R.string.preference_els_frame_memory_short);
+        if( covered == ELS_MEMORY_CASES.length - 1 && bytes >= 2 * ElsFrameMemory.bestNeed(ELS_MEMORY_CASES[covered][0], ELS_MEMORY_CASES[covered][1]) )
+            return getString(R.string.preference_els_frame_memory_all);
+        return getString(R.string.preference_els_frame_memory_up_to, elsCaseName(ELS_MEMORY_CASES[covered]));
+    }
+
+    private static String elsSize(long bytes) {
+        long mb = bytes / ElsFrameMemory.MB;
+        if( mb >= 1024 )
+            return mb % 1024 == 0 ? (mb / 1024) + " GB" : String.format(Locale.US, "%.1f GB", mb / 1024.0);
+        return mb + " MB";
+    }
+
+    /** ELS memory (see ElsFrameMemory): the choices up to what this phone allows, each with what
+     *  it is enough for, and the best one for the biggest recording this camera offers marked. */
+    private void setupElsFrameMemory(String [] qualities, int [] fps, boolean [] fps_high_speed) {
+        final ListPreference lp = (ListPreference)findPreference(ElsFrameMemory.PREF);
+        if( lp == null )
+            return;
+        final long total = ElsFrameMemory.totalRam(getActivity());
+        final long auto = ElsFrameMemory.autoBudget(total);
+        long max = ElsFrameMemory.maxBudget(total);
+
+        // the biggest recording on offer
+        int max_height = 1080;
+        if( qualities != null ) {
+            Pattern pattern = Pattern.compile("(\\d{3,4})\\s*[x\u00d7]\\s*(\\d{3,4})");
+            for(String q : qualities) {
+                if( q == null )
+                    continue;
+                Matcher m = pattern.matcher(q);
+                if( m.find() )
+                    max_height = Math.max(max_height, Math.min(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2))));
+            }
+        }
+        boolean has_60 = false;
+        if( fps != null ) {
+            for(int k = 0; k < fps.length; k++) {
+                if( fps[k] >= 60 && (fps_high_speed == null || k >= fps_high_speed.length || !fps_high_speed[k]) )
+                    has_60 = true;
+            }
+        }
+        final int [] best_case = {max_height >= 2160 ? 2160 : 1440, has_60 ? 60 : 30};
+        long best_need = ElsFrameMemory.bestNeed(best_case[0], best_case[1]);
+
+        final List<CharSequence> entries = new ArrayList<>();
+        final List<CharSequence> values = new ArrayList<>();
+        final List<String> short_names = new ArrayList<>();
+        entries.add(getString(R.string.preference_els_frame_memory_auto, elsSize(auto), elsCoverage(auto)));
+        values.add(ElsFrameMemory.PREF_AUTO);
+        short_names.add(getString(R.string.preference_els_frame_memory_auto_short, elsSize(auto)));
+        int best = auto >= best_need ? 0 : -1;
+        for(int mb : ElsFrameMemory.OPTIONS_MB) {
+            long bytes = mb * ElsFrameMemory.MB;
+            if( bytes > max )
+                break;
+            entries.add(elsSize(bytes) + ": " + elsCoverage(bytes));
+            values.add(String.valueOf(mb));
+            short_names.add(elsSize(bytes));
+            if( best < 0 && bytes >= best_need )
+                best = values.size() - 1;
+        }
+        if( best < 0 )
+            best = values.size() - 1; // as much as this phone allows
+        entries.set(best, entries.get(best) + " " + getString(R.string.preference_els_frame_memory_best));
+        final int best_index = best;
+
+        lp.setEntries(entries.toArray(new CharSequence[0]));
+        lp.setEntryValues(values.toArray(new CharSequence[0]));
+        if( lp.getValue() == null || lp.findIndexOfValue(lp.getValue()) < 0 )
+            lp.setValue(ElsFrameMemory.PREF_AUTO);
+        final String best_case_name = elsCaseName(best_case);
+        setElsFrameMemorySummary(lp, short_names, best_index, best_case_name, lp.getValue());
+        lp.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+            @Override
+            public boolean onPreferenceChange(Preference preference, Object newValue) {
+                String value = newValue.toString();
+                setElsFrameMemorySummary(lp, short_names, best_index, best_case_name, value);
+                if( ElsFrameMemory.budget(value, total) > auto )
+                    showCloseAppsDialog(total);
+                return true;
+            }
+        });
+    }
+
+    private void setElsFrameMemorySummary(ListPreference lp, List<String> short_names, int best_index, String best_case_name, String value) {
+        int index = lp.findIndexOfValue(value);
+        String now = index >= 0 ? short_names.get(index) : value;
+        android.app.ActivityManager.MemoryInfo info = ElsFrameMemory.memoryInfo(getActivity());
+        long free_mb = info != null ? info.availMem / ElsFrameMemory.MB : 0;
+        lp.setSummary(getString(R.string.preference_els_frame_memory_summary, now, short_names.get(best_index), best_case_name, free_mb));
+    }
+
+    /** More memory than Auto: ask the user to close the apps in the background (Android doesn't
+     *  let one app close others). */
+    private void showCloseAppsDialog(long total) {
+        android.app.ActivityManager.MemoryInfo info = ElsFrameMemory.memoryInfo(getActivity());
+        long free_mb = info != null ? info.availMem / ElsFrameMemory.MB : 0;
+        new AlertDialog.Builder(getActivity())
+                .setTitle(R.string.els_close_apps_title)
+                .setMessage(getString(R.string.els_close_apps, free_mb, total / 1.0e9))
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
     }
 }

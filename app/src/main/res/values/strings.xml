@@ -1311,6 +1311,17 @@
     <string name="preference_els_steady_fps">Steady frame rate at night</string>
     <string name="preference_els_steady_fps_summary">Keeps video at its full frame rate in low light, so fast movement stays smooth. Turn off to let it drop to 15 fps for a brighter picture</string>
     <string name="preference_els_noise_reduction">Video noise reduction</string>
+    <string name="preference_els_frame_memory">ELS memory</string>
+    <string name="preference_els_frame_memory_summary">Holds frames so stabilization can look ahead; a recording only takes what it needs. Now: %1$s. Best for this phone: %2$s (%3$s). Free memory now: %4$d MB</string>
+    <string name="preference_els_frame_memory_auto">Auto (%1$s): %2$s</string>
+    <string name="preference_els_frame_memory_auto_short">Auto (%1$s)</string>
+    <string name="preference_els_frame_memory_up_to">full smoothing up to %s</string>
+    <string name="preference_els_frame_memory_short">smoothest modes shortened at 1440p</string>
+    <string name="preference_els_frame_memory_all">more than any recording uses</string>
+    <string name="preference_els_frame_memory_best">(best for this phone)</string>
+    <string name="els_close_apps_title">Close background apps</string>
+    <string name="els_close_apps">For the smoothest recording, close the apps you aren\'t using (swipe them away in Recents) before recording. Android doesn\'t let one app close others.\n\nFree memory now: %1$d MB of %2$.1f GB.</string>
+    <string name="els_low_memory">Only %d MB of memory free: close apps running in the background for smoother video</string>
     <string name="preference_els_noise_reduction_summary">Blends each frame with the next one, lined up, to cut grain (most visible at night). Moving things aren\'t blended. Works with ELS stabilization on</string>
     <string name="preference_els_skin_sky">Natural skin and sky</string>
     <string name="preference_els_skin_sky_summary">Keeps skin tones natural when colours are boosted, and gives skies a little more depth</string>

@@ -135,7 +135,9 @@ public class ElsDiagnostics {
             ActivityManager am = (ActivityManager)app.getSystemService(Context.ACTIVITY_SERVICE);
             ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
             am.getMemoryInfo(info);
-            sb.append(String.format(Locale.US, "RAM: %.1f GB, app heap %d MB\n", info.totalMem / 1.0e9, am.getMemoryClass()));
+            sb.append(String.format(Locale.US, "RAM: %.1f GB, %d MB free%s, app heap %d MB, ELS frame memory %d MB\n", info.totalMem / 1.0e9,
+                    info.availMem / (1024L * 1024L), info.lowMemory ? " (low)" : "", am.getMemoryClass(),
+                    net.sourceforge.opencamera.cameracontroller.ElsFrameMemory.budget(app) / (1024L * 1024L)));
         }
         catch(RuntimeException e) {
             sb.append("RAM: unknown\n");

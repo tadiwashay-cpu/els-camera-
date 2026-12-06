@@ -105,6 +105,13 @@
         android:defaultValue="true"
         />
 
+    <ListPreference
+        android:key="preference_els_frame_memory"
+        android:title="@string/preference_els_frame_memory"
+        android:dialogTitle="@string/preference_els_frame_memory"
+        android:defaultValue="auto"
+        />
+
     <CheckBoxPreference
         android:key="preference_els_skin_sky"
         android:title="@string/preference_els_skin_sky"
