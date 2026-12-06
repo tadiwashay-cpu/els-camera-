@@ -381,6 +381,22 @@ public class ElsPathSmoother {
         lastKnown = to;
     }
 
+    /**
+     * The rotation taking camera rays of frame (from) to camera rays of frame (to): a static point
+     * seen along ray r in frame (from) is seen along relative * r in frame (to). Null if either
+     * frame's orientation isn't known (yet, or any more).
+     */
+    public double[] relative(int from, int to) {
+        if( lastKnown < 0 || from > lastKnown || to > lastKnown )
+            return null;
+        int oldest = Math.max(0, lastKnown - CAPACITY + 1);
+        if( from < oldest || to < oldest )
+            return null;
+        double[] qFrom = orientation[from & (CAPACITY - 1)];
+        double[] qTo = orientation[to & (CAPACITY - 1)];
+        return ElsMath.normalize(ElsMath.mul(ElsMath.conj(qTo), qFrom));
+    }
+
     private double[] orientationAt(int index, int oldest) {
         if( index > lastKnown )
             index = lastKnown; // not known yet: assume the camera stayed still

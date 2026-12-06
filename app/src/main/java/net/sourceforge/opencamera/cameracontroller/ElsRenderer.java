@@ -98,6 +98,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** Keep video at its full frame rate in low light (rather than letting it drop to 15 fps). */
     public static final String PREF_STEADY_FPS = "preference_els_steady_fps";
     public static final boolean PREF_STEADY_FPS_DEFAULT = true;
+    public static final String PREF_NOISE_REDUCTION = "preference_els_noise_reduction";
+    public static final boolean PREF_NOISE_REDUCTION_DEFAULT = true;
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -165,6 +167,21 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "void main() {\n" +
             "    gl_Position = aPosition;\n" +
             "    vTex = (uTexMatrix * aTexCoord).xy;\n" +
+            "}\n";
+
+    /** For the stabilization warp: also the next stored frame's coordinates, lined up with this
+     *  frame by the camera's rotation, for the temporal noise reduction. */
+    private static final String WARP_VERTEX_SHADER =
+            "uniform mat4 uTexMatrix;\n" +
+            "attribute vec4 aPosition;\n" +
+            "attribute vec4 aTexCoord;\n" +
+            "attribute vec4 aTexCoord2;\n" +
+            "varying vec2 vTex;\n" +
+            "varying vec2 vTex2;\n" +
+            "void main() {\n" +
+            "    gl_Position = aPosition;\n" +
+            "    vTex = (uTexMatrix * aTexCoord).xy;\n" +
+            "    vTex2 = (uTexMatrix * aTexCoord2).xy;\n" +
             "}\n";
 
     private static final String FRAGMENT_SHADER =
@@ -258,12 +275,31 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "        c *= mix(1.0, mix(g0, g1, zf - z0) * " + ElsLocalTone.GAIN_SCALE + ", uLocal);\n" +
             "    }\n";
 
+    /** Phase 9 temporal noise reduction (see ElsTemporalNr): the next stored frame. */
+    private static final String TNR_UNIFORMS_2D =
+            "varying vec2 vTex2;\n" +
+            "uniform sampler2D sNext;\n" +
+            "uniform float uTnr;\n" +
+            "vec3 nextColour() {\n" +
+            "    return texture2D(sNext, vTex2).rgb;\n" +
+            "}\n";
+    private static final String TNR_UNIFORMS_YCC =
+            "varying vec2 vTex2;\n" +
+            "uniform sampler2D sNext;\n" +
+            "uniform sampler2D sNextChroma;\n" +
+            "uniform float uTnr;\n" +
+            "vec3 nextColour() {\n" +
+            "    float ny = texture2D(sNext, vTex2).r;\n" +
+            "    vec2 ncc = texture2D(sNextChroma, vTex2).rg - 0.5;\n" +
+            "    return vec3(ny + 1.402 * ncc.y, ny - 0.344136 * ncc.x - 0.714136 * ncc.y, ny + 1.772 * ncc.x);\n" +
+            "}\n";
+
     /** The colour look for stored frames (a normal 2D texture), used with the stabilization warp. */
     private static final String FRAGMENT_SHADER_2D = FRAGMENT_SHADER
             .replace("#extension GL_OES_EGL_image_external : require\n", "")
             .replace("samplerExternalOES", "sampler2D")
-            .replace("uniform float uHiRoll;\n", "uniform float uHiRoll;\n" + LOCAL_TONE_UNIFORMS)
-            .replace("    // white balance", LOCAL_TONE + "    // white balance");
+            .replace("uniform float uHiRoll;\n", "uniform float uHiRoll;\n" + LOCAL_TONE_UNIFORMS + TNR_UNIFORMS_2D)
+            .replace("    // white balance", ElsTemporalNr.SHADER + LOCAL_TONE + "    // white balance");
 
     /** The colour look for compactly stored frames (OpenGL ES 3): luma in sTex at full size,
      *  CbCr in sChroma at half size (full range BT.601). Halo removal and softening work on the
@@ -292,6 +328,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uHiRoll;\n" +
             "uniform float uSkinSky;\n" +
             LOCAL_TONE_UNIFORMS +
+            TNR_UNIFORMS_YCC +
             "void main() {\n" +
             "    float y = texture2D(sTex, vTex).r;\n" +
             "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
@@ -306,6 +343,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    }\n" +
             "    vec2 cc = texture2D(sChroma, vTex).rg - 0.5;\n" +
             "    vec3 c = vec3(y + 1.402 * cc.y, y - 0.344136 * cc.x - 0.714136 * cc.y, y + 1.772 * cc.x);\n" +
+            ElsTemporalNr.SHADER +
             LOCAL_TONE +
             FRAGMENT_SHADER.substring(FRAGMENT_SHADER.indexOf("    // white balance"));
 
@@ -452,6 +490,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private byte[] uploadedGrid = null; // GL thread
     private int wpGridLoc, wpLocalLoc;
     private volatile boolean skinSky = false;
+    // temporal noise reduction
+    private volatile boolean noiseReduction = false;
+    private float[] meshTexCoords2;
+    private java.nio.FloatBuffer meshTexCoordBuffer2;
+    private int wpTexCoord2Loc = -1, wpNextLoc, wpNextChromaLoc, wpTnrLoc;
+    private volatile boolean tnrActive = false; // for the diagnostics
     private int uSkinSkyLoc, wpSkinSkyLoc;
 
     private int program = 0;
@@ -931,10 +975,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         diagMaxAnalysisMs = Math.max(diagMaxAnalysisMs, analysis);
         diagMaxLoad = Math.max(diagMaxLoad, loadLevel);
         net.sourceforge.opencamera.ElsDiagnostics.sample(String.format(java.util.Locale.US,
-                "%.1f, %.1f, %d, %d, %.1f, %.1f, %s, %.2f, %d, %d, %d, %.2f",
+                "%.1f, %.1f, %d, %d, %.1f, %.1f, %s, %.2f, %d, %d, %d, %.2f, %s",
                 fps, camera_fps, meter.getDroppedFrames(), lateFrames, gpu, analysis,
                 stabilizing ? ElsMotionEstimator.statusName(getTrackingStatus()) : "-",
-                stabilizing ? getCorrectionFraction() : 1.0f, loadLevel, guardLevel, getThermalStatus(), toneGamma));
+                stabilizing ? getCorrectionFraction() : 1.0f, loadLevel, guardLevel, getThermalStatus(), toneGamma, tnrActive ? "yes" : "no"));
     }
 
     /** The summary of this recording, for the diagnostics log. */
@@ -964,6 +1008,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             }
         });
         guardLevel = Math.max(guardLevel, ElsFrameRateGuard.LEVEL_LIGHTER);
+    }
+
+    /** Phase 9 temporal noise reduction (with stabilization only). Call before recording starts. */
+    public void setNoiseReduction(boolean on) {
+        noiseReduction = on;
     }
 
     /** Whether the lighter work was needed in this recording. */
@@ -1382,7 +1431,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         anSizeLoc = GLES20.glGetUniformLocation(analysisProgram, "uSize");
         anTapLoc = GLES20.glGetUniformLocation(analysisProgram, "uTap");
 
-        warpProgram = buildProgram(VERTEX_SHADER, compact ? FRAGMENT_SHADER_YCC : FRAGMENT_SHADER_2D);
+        warpProgram = buildProgram(WARP_VERTEX_SHADER, compact ? FRAGMENT_SHADER_YCC : FRAGMENT_SHADER_2D);
+        wpTexCoord2Loc = GLES20.glGetAttribLocation(warpProgram, "aTexCoord2");
+        wpNextLoc = GLES20.glGetUniformLocation(warpProgram, "sNext");
+        wpNextChromaLoc = compact ? GLES20.glGetUniformLocation(warpProgram, "sNextChroma") : -1;
+        wpTnrLoc = GLES20.glGetUniformLocation(warpProgram, "uTnr");
         wpChromaLoc = compact ? GLES20.glGetUniformLocation(warpProgram, "sChroma") : -1;
         wpPositionLoc = GLES20.glGetAttribLocation(warpProgram, "aPosition");
         wpTexCoordLoc = GLES20.glGetAttribLocation(warpProgram, "aTexCoord");
@@ -1480,6 +1533,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         meshPositionBuffer = toFloatBuffer(ElsWarp.meshPositions());
         meshTexCoords = new float[(ElsWarp.GRID + 1) * (ElsWarp.GRID + 1) * 2];
         meshTexCoordBuffer = toFloatBuffer(meshTexCoords);
+        meshTexCoords2 = new float[meshTexCoords.length];
+        meshTexCoordBuffer2 = toFloatBuffer(meshTexCoords2);
         short[] indices = ElsWarp.meshIndices();
         meshIndexCount = indices.length;
         meshIndexBuffer = ByteBuffer.allocateDirect(indices.length * 2).order(ByteOrder.nativeOrder()).asShortBuffer();
@@ -1928,6 +1983,21 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             meshTexCoordBuffer.position(0);
             meshTexCoordBuffer.put(meshTexCoords);
             meshTexCoordBuffer.position(0);
+            // temporal noise reduction: the next stored frame, lined up with this one. Skipped
+            // when the phone can't keep up, when its motion isn't known yet, or tracking is lost
+            int next_slot = -1;
+            if( noiseReduction && !lightenFilter() && loadLevel < ElsLoadGovernor.LEVEL_MINIMUM
+                    && trackingStatus != ElsMotionEstimator.STATUS_LOST ) {
+                double[] relative = smoother.relative(index, index + 1);
+                next_slot = relative != null ? slotOf(index + 1) : -1;
+                if( next_slot >= 0 ) {
+                    warp.meshTexCoords(ElsMath.mul(relative, correction), rollingShutter ? smoother.getLastRate() : null, meshTexCoords2);
+                    meshTexCoordBuffer2.position(0);
+                    meshTexCoordBuffer2.put(meshTexCoords2);
+                    meshTexCoordBuffer2.position(0);
+                }
+            }
+            tnrActive = next_slot >= 0;
 
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
             GLES20.glViewport(0, 0, width, height);
@@ -1978,13 +2048,31 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
             }
             GLES20.glUniform1f(wpLocalLoc, use_grid ? 1.0f : 0.0f);
+            if( next_slot >= 0 ) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE3);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringTextures[next_slot]);
+                GLES20.glUniform1i(wpNextLoc, 3);
+                if( compact ) {
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE4);
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringChromaTextures[next_slot]);
+                    GLES20.glUniform1i(wpNextChromaLoc, 4);
+                }
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            }
+            GLES20.glUniform1f(wpTnrLoc, next_slot >= 0 ? 1.0f : 0.0f);
             GLES20.glEnableVertexAttribArray(wpPositionLoc);
             GLES20.glVertexAttribPointer(wpPositionLoc, 2, GLES20.GL_FLOAT, false, 8, meshPositionBuffer);
             GLES20.glEnableVertexAttribArray(wpTexCoordLoc);
+            if( wpTexCoord2Loc >= 0 ) {
+                GLES20.glEnableVertexAttribArray(wpTexCoord2Loc);
+                GLES20.glVertexAttribPointer(wpTexCoord2Loc, 2, GLES20.GL_FLOAT, false, 8, next_slot >= 0 ? meshTexCoordBuffer2 : meshTexCoordBuffer);
+            }
             GLES20.glVertexAttribPointer(wpTexCoordLoc, 2, GLES20.GL_FLOAT, false, 8, meshTexCoordBuffer);
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, meshIndexCount, GLES20.GL_UNSIGNED_SHORT, meshIndexBuffer);
             GLES20.glDisableVertexAttribArray(wpPositionLoc);
             GLES20.glDisableVertexAttribArray(wpTexCoordLoc);
+            if( wpTexCoord2Loc >= 0 )
+                GLES20.glDisableVertexAttribArray(wpTexCoord2Loc);
 
             EGLExt.eglPresentationTimeANDROID(display, eglSurface, timestamp + timestampOffset);
             EGL14.eglSwapBuffers(display, eglSurface);

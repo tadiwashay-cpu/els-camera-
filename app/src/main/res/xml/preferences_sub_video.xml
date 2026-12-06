@@ -99,6 +99,13 @@
         />
 
     <CheckBoxPreference
+        android:key="preference_els_noise_reduction"
+        android:title="@string/preference_els_noise_reduction"
+        android:summary="@string/preference_els_noise_reduction_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
         android:key="preference_els_skin_sky"
         android:title="@string/preference_els_skin_sky"
         android:summary="@string/preference_els_skin_sky_summary"

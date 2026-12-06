@@ -279,7 +279,27 @@ Smoothness, quality and other phones (Dec 2026, after testing):
   within frames, ELS the larger motion it measures from the picture.
 - Phones without 2K capture already capture at the recording size; the guard covers weak GPUs.
 
-Next: temporal noise reduction (the stronger brightening makes night noise more visible).
+Diagnostics (Dec 2026): Settings > ELS diagnostics log. One text file per app run in the app's
+own storage (last 10 kept): phone, Android, RAM and ELS settings; photo/video switches;
+recording start (size, fps, bitrate, codec) and ELS setup (target fps, stabilization mode,
+lookahead, OIS, EIS, noise reduction); one line a second while recording (output and camera
+fps, dropped and late frames, GPU and analysis ms, tracking, correction used, load and guard
+levels, thermal status, brightness gamma, noise reduction, battery temperature); a summary at
+the end; caught errors; crash stack traces. Copy, Share, Save to Downloads/ELS, Clear. Errors
+in the camera screen refresh, the photo/video switch and the ELS preview drawing are now caught
+and logged rather than closing the app.
+
+Step 4 done (Dec 2026): temporal noise reduction (ElsTemporalNr, JVM-tested in
+ElsTemporalNrTest), its own setting in Settings > Video. Each recorded frame is blended with the
+next stored frame (always there thanks to the lookahead), lined up with the rotation between
+the two from the stabilization (ElsPathSmoother.relative), drawn with a second set of mesh
+coordinates. Up to an equal average where the frames agree (differences up to 0.03), fading
+out by 0.09 so moving things don't ghost; outside the next frame's edges, nothing. Cuts random
+noise to about 70%. Costs 1 (RGBA) or 2 (compact) texture reads a pixel. Skipped when the
+frame rate guard lightens the work, at the governor's minimum level, when the next frame's
+motion isn't known yet, or when tracking is lost.
+
+Next: measure on the 12C with the diagnostics log; then the remaining Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

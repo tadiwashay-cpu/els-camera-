@@ -1568,6 +1568,7 @@ public class CameraController2 extends CameraController {
         boolean want_highlights;
         boolean want_local_tone;
         boolean want_skin_sky;
+        boolean want_noise_reduction;
         ElsStabilizeMode stabilize_mode;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -1584,6 +1585,7 @@ public class CameraController2 extends CameraController {
             want_highlights = prefs.getBoolean(ElsRenderer.PREF_HIGHLIGHTS, ElsRenderer.PREF_HIGHLIGHTS_DEFAULT);
             want_local_tone = prefs.getBoolean(ElsRenderer.PREF_LOCAL_TONE, ElsRenderer.PREF_LOCAL_TONE_DEFAULT);
             want_skin_sky = prefs.getBoolean(ElsRenderer.PREF_SKIN_SKY, ElsRenderer.PREF_SKIN_SKY_DEFAULT);
+            want_noise_reduction = prefs.getBoolean(ElsRenderer.PREF_NOISE_REDUCTION, ElsRenderer.PREF_NOISE_REDUCTION_DEFAULT);
             stabilize_mode = ElsStabilizeMode.get(ElsStabilizeMode.fromPref(prefs.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT)));
         }
         catch(RuntimeException e) {
@@ -1618,6 +1620,7 @@ public class CameraController2 extends CameraController {
             return recorder_surface;
         }
         renderer.setLightOptions(want_adaptive_light, want_highlights, want_local_tone, want_skin_sky);
+        renderer.setNoiseReduction(want_noise_reduction);
         int target_fps = 30;
         Range<Integer> fps_range = camera_settings.ae_target_fps_range;
         if( fps_range != null && fps_range.getUpper() != null && fps_range.getUpper() > 0 )
@@ -1671,7 +1674,7 @@ public class CameraController2 extends CameraController {
         net.sourceforge.opencamera.ElsDiagnostics.event("ELS setup: target " + target_fps + " fps, stabilize " + stabilizing
                 + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames)" : "")
                 + ", OIS " + (stabilizing && supports_optical_stabilization ? "on" : supports_optical_stabilization ? "camera default" : "none")
-                + ", camera EIS " + camera_settings.video_stabilization);
+                + ", camera EIS " + camera_settings.video_stabilization + ", noise reduction " + (stabilizing && want_noise_reduction));
         if( stabilizing )
             startElsThermalListener(renderer);
         if( renderer.getInputWidth() * (long)renderer.getInputHeight()

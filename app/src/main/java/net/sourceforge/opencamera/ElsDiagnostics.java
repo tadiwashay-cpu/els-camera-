@@ -157,7 +157,7 @@ public class ElsDiagnostics {
             sb.append("  (couldn't read: ").append(e).append(")\n");
         }
         sb.append("\nRecording lines (one a second): time, out fps, camera fps, dropped, late, GPU ms, analysis ms, tracking, ")
-                .append("correction used, load level, guard level, thermal, battery C, brightness gamma\n\n");
+                .append("correction used, load level, guard level, thermal, brightness gamma, noise reduction on, battery C\n\n");
         append(sb.toString());
     }
 
