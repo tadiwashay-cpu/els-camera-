@@ -4937,7 +4937,11 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
      */
     /** ELS: the highest bitrate the phone's H.264 encoders accept (some budget encoders take
      *  less than a higher resolution would like). Long.MAX_VALUE if unknown. */
+    private static long max_encoder_bitrate = 0; // 0 until known
+
     private static long maxEncoderBitrate() {
+        if( max_encoder_bitrate != 0 )
+            return max_encoder_bitrate; // listing the codecs is slow: once is enough
         long best = 0;
         try {
             for(android.media.MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
@@ -4955,7 +4959,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         catch(RuntimeException e) {
             Log.e(TAG, "failed to read encoder bitrates: " + e);
         }
-        return best > 0 ? best : Long.MAX_VALUE;
+        max_encoder_bitrate = best > 0 ? best : Long.MAX_VALUE;
+        return max_encoder_bitrate;
     }
 
     public static int [] chooseLowLightVideoFps(List<int []> fps_ranges, int video_frame_rate) {
@@ -5119,6 +5124,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     public void switchVideo(boolean during_startup, boolean change_user_pref) {
         if( MyDebug.LOG )
             Log.d(TAG, "switchVideo()");
+        net.sourceforge.opencamera.ElsDiagnostics.event("switch " + (is_video ? "video -> photo" : "photo -> video") + (during_startup ? " (startup)" : ""));
         if( camera_controller == null && during_startup ) {
             // if during_startup==false at least, we should allow switching to/from video mode if
             // camera failed to open (it may be that the failure to open is specific to video mode
@@ -6171,6 +6177,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                 Log.d(TAG, "bit rate " + profile.videoBitRate);
             }
 
+            net.sourceforge.opencamera.ElsDiagnostics.event("recording requested: " + profile.videoFrameWidth + "x" + profile.videoFrameHeight
+                    + " at " + profile.videoFrameRate + " fps (capture " + profile.videoCaptureRate + "), " + (profile.videoBitRate / 1000000.0f) + " Mbps, codec " + profile.videoCodec
+                    + ", camera " + camera_controller.getCameraId() + ", api " + (using_android_l ? "camera2" : "old"));
             boolean enable_sound = applicationInterface.getShutterSoundPref();
             if( MyDebug.LOG )
                 Log.d(TAG, "enable_sound? " + enable_sound);

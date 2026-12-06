@@ -249,6 +249,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         activity_count++;
         if( MyDebug.LOG )
             Log.d(TAG, "activity_count: " + activity_count);
+        ElsDiagnostics.init(this); // ELS: log of what happens under the hood, and of crashes
+        ElsDiagnostics.event("camera screen created");
         if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ) {
             // whilst in theory this is redundant (since edge-to-edge is enabled by default on Android 15+ anyway), maybe it'll stop the Google Play warning?
             EdgeToEdge.enable(this);
@@ -1333,6 +1335,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             debug_time = System.currentTimeMillis();
         }
         super.onResume();
+        ElsDiagnostics.refreshEnabled(this);
+        ElsDiagnostics.event("resumed");
         this.app_is_paused = false; // must be set before initLocation() at least
         if( elsCameraUI != null )
             elsCameraUI.onResume();
@@ -1524,6 +1528,7 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             debug_time = System.currentTimeMillis();
         }
         super.onPause(); // docs say to call this before freeing other things
+        ElsDiagnostics.event("paused");
         if( elsCameraUI != null )
             elsCameraUI.onPause();
         this.app_is_paused = true;

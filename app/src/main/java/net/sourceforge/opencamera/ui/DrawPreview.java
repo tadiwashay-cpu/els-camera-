@@ -1897,6 +1897,8 @@ public class DrawPreview {
     /** ELS: with stabilization on, marks the part of the preview that will be recorded (the
      *  rest is the margin for corrections). Drawn as corner marks so it doesn't get in the way.
      */
+    private long els_draw_error_time = 0;
+
     private void drawElsCropGuide(Canvas canvas) {
         Preview preview = main_activity.getPreview();
         CameraController camera_controller = preview.getCameraController();
@@ -2209,7 +2211,17 @@ public class DrawPreview {
                 // ELS: the recording time is shown in the top bar, not on the preview
                 if( show_els_hud_pref && !preview.isVideoRecordingPaused() ) {
                     // ELS: HUD above the recording time, written bottom to top
-                    updateElsHud(time_ms);
+                    try {
+                        updateElsHud(time_ms);
+                    }
+                    catch(RuntimeException e) {
+                        Log.e(TAG, "ELS HUD failed: " + e);
+                        long now = System.currentTimeMillis();
+                        if( now - els_draw_error_time > 5000 ) {
+                            els_draw_error_time = now;
+                            net.sourceforge.opencamera.ElsDiagnostics.error("ELS HUD failed", e);
+                        }
+                    }
                     int hud_color = Color.WHITE;
                     p.setTextSize(11 * scale_font + 0.5f); // convert dps to pixels
                     if( els_hud_line3 != null ) {
@@ -3171,7 +3183,18 @@ public class DrawPreview {
 
         drawCropGuides(canvas);
 
-        drawElsCropGuide(canvas);
+        try {
+            drawElsCropGuide(canvas);
+        }
+        catch(RuntimeException e) {
+            // ELS: a guide isn't worth closing the app for (e.g. while the camera reopens)
+            Log.e(TAG, "ELS crop guide failed: " + e);
+            long now = System.currentTimeMillis();
+            if( now - els_draw_error_time > 5000 ) {
+                els_draw_error_time = now;
+                net.sourceforge.opencamera.ElsDiagnostics.error("ELS crop guide failed", e);
+            }
+        }
 
         // n.b., don't display ghost image if front_screen_flash==true (i.e., frontscreen flash is in operation), otherwise
         // the effectiveness of the "flash" is reduced

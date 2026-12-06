@@ -143,6 +143,7 @@ public class ElsCameraUI {
 
     // last shown state, so views are only touched when something changes
     private String modes_key, zoom_key, flash_key, pill_key;
+    private long last_refresh_error = 0;
     private Bitmap last_thumb;
     private int insets_top, insets_bottom;
 
@@ -151,7 +152,20 @@ public class ElsCameraUI {
         public void run() {
             if( !resumed )
                 return;
-            refresh();
+            try {
+                refresh();
+            }
+            catch(RuntimeException e) {
+                // e.g. while the camera reopens after switching photo/video: never close the app
+                // for the on-screen controls; log it (at most every few seconds) to find the cause
+                Log.e(TAG, "refresh failed: " + e);
+                long now = System.currentTimeMillis();
+                if( now - last_refresh_error > 5000 ) {
+                    last_refresh_error = now;
+                    net.sourceforge.opencamera.ElsDiagnostics.error("camera screen refresh failed", e);
+                }
+                modes_key = zoom_key = flash_key = pill_key = null; // redraw everything next time
+            }
             handler.postDelayed(this, TICK_MS);
         }
     };
@@ -955,9 +969,21 @@ public class ElsCameraUI {
     }
 
     private void switchPhotoVideo() {
-        main_activity.clickedSwitchVideo(null);
+        try {
+            main_activity.clickedSwitchVideo(null);
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "switching photo/video failed: " + e);
+            net.sourceforge.opencamera.ElsDiagnostics.error("switching photo/video failed", e);
+            main_activity.getPreview().showToast(null, str(R.string.els_ui_switch_failed));
+        }
         modes_key = pill_key = null;
-        refresh();
+        try {
+            refresh();
+        }
+        catch(RuntimeException e) {
+            net.sourceforge.opencamera.ElsDiagnostics.error("camera screen refresh after switching failed", e);
+        }
     }
 
     private void addMode(String text, boolean selected, final Runnable action) {

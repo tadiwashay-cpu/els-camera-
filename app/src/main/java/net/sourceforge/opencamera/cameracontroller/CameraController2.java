@@ -1668,6 +1668,10 @@ public class CameraController2 extends CameraController {
             return recorder_surface;
         }
         els_renderer = renderer;
+        net.sourceforge.opencamera.ElsDiagnostics.event("ELS setup: target " + target_fps + " fps, stabilize " + stabilizing
+                + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames)" : "")
+                + ", OIS " + (stabilizing && supports_optical_stabilization ? "on" : supports_optical_stabilization ? "camera default" : "none")
+                + ", camera EIS " + camera_settings.video_stabilization);
         if( stabilizing )
             startElsThermalListener(renderer);
         if( renderer.getInputWidth() * (long)renderer.getInputHeight()
@@ -1873,6 +1877,7 @@ public class CameraController2 extends CameraController {
     }
 
     private void showElsToast(final String message) {
+        net.sourceforge.opencamera.ElsDiagnostics.event("ELS: " + message);
         if( context instanceof Activity ) {
             ((Activity)context).runOnUiThread(new Runnable() {
                 @Override

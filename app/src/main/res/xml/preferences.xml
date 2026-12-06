@@ -187,6 +187,20 @@
             android:summary="@string/preference_camera_api_summary"
             />
 
+        <!-- ELS: diagnostics log -->
+        <CheckBoxPreference
+            android:key="preference_els_diagnostics"
+            android:title="@string/preference_els_diagnostics"
+            android:summary="@string/preference_els_diagnostics_summary"
+            android:defaultValue="true"
+            />
+
+        <Preference
+            android:key="preference_els_diagnostics_log"
+            android:title="@string/els_diagnostics"
+            android:summary="@string/els_diagnostics_summary"
+            />
+
         <!-- ELS: capability report -->
         <Preference
             android:key="preference_els_capability_report"

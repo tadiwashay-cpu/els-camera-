@@ -2426,6 +2426,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void startedVideo() {
+        ElsDiagnostics.event("recording started");
         if( MyDebug.LOG )
             Log.d(TAG, "startedVideo()");
         if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ) {
@@ -2472,6 +2473,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void stoppedVideo(final VideoMethod video_method, final Uri uri, final String filename) {
+        ElsDiagnostics.event("recording stopped");
         if( MyDebug.LOG ) {
             Log.d(TAG, "stoppedVideo");
             Log.d(TAG, "video_method " + video_method);
@@ -2742,12 +2744,14 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void onFailedStartPreview() {
+        ElsDiagnostics.event("ERROR " + "camera preview failed to start");
         main_activity.getPreview().showToast(null, R.string.failed_to_start_camera_preview);
         main_activity.enablePausePreviewOnBackPressedCallback(false); // reenable standard back button behaviour (in case preview was paused due to option to pause preview after taking a photo)
     }
 
     @Override
     public void onCameraError() {
+        ElsDiagnostics.event("ERROR " + "camera error");
         main_activity.getPreview().showToast(null, R.string.camera_error);
     }
 
@@ -2758,6 +2762,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void onVideoError(int what, int extra) {
+        ElsDiagnostics.event("ERROR video recorder error " + what + "/" + extra);
         if( MyDebug.LOG ) {
             Log.d(TAG, "onVideoError: " + what + " extra: " + extra);
         }
@@ -2778,6 +2783,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void onVideoRecordStartError(VideoProfile profile) {
+        ElsDiagnostics.event("ERROR recording failed to start: " + profile.videoFrameWidth + "x" + profile.videoFrameHeight + " " + profile.videoFrameRate + " fps " + profile.videoBitRate + " bps");
         if( MyDebug.LOG )
             Log.d(TAG, "onVideoRecordStartError");
         String error_message;
@@ -2793,6 +2799,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void onVideoRecordStopError(VideoProfile profile) {
+        ElsDiagnostics.event("ERROR recording failed to stop properly");
         if( MyDebug.LOG )
             Log.d(TAG, "onVideoRecordStopError");
         //main_activity.getPreview().showToast(null, R.string.failed_to_record_video);
@@ -2806,11 +2813,13 @@ public class MyApplicationInterface extends BasicApplicationInterface {
 
     @Override
     public void onFailedReconnectError() {
+        ElsDiagnostics.event("ERROR " + "camera failed to reconnect");
         main_activity.getPreview().showToast(null, R.string.failed_to_reconnect_camera);
     }
 
     @Override
     public void onFailedCreateVideoFileError() {
+        ElsDiagnostics.event("ERROR " + "failed to create the video file");
         if( MyDebug.LOG )
             Log.d(TAG, "onFailedCreateVideoFileError");
         main_activity.getPreview().showToast(null, R.string.failed_to_save_video);

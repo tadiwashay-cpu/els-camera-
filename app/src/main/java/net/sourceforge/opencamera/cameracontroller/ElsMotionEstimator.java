@@ -20,6 +20,16 @@ public class ElsMotionEstimator {
     public static final int STATUS_WEAK = 2; // few points agree: estimate used, but less trusted
     public static final int STATUS_LOST = 3; // no usable estimate: the last motion is carried on, fading out
 
+    /** A short name for a STATUS_ value, for logs. */
+    public static String statusName(int status) {
+        switch( status ) {
+            case STATUS_GOOD: return "good";
+            case STATUS_WEAK: return "weak";
+            case STATUS_LOST: return "lost";
+            default: return "none";
+        }
+    }
+
     private static final int LEVELS = 3;
     private static final int WINDOW_RADIUS = 4; // 9x9 tracking window
     private static final int MAX_ITERATIONS = 10;

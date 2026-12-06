@@ -892,11 +892,60 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     /** On the GL thread, after each frame taken from the camera. */
     private void checkFrameRate(long processedFrames) {
-        int level = rateGuard.update(cameraFrames, processedFrames, System.nanoTime() / 1.0e9);
+        long now = System.nanoTime();
+        int level = rateGuard.update(cameraFrames, processedFrames, now / 1.0e9);
         if( level != guardLevel ) {
             Log.d(TAG, "frame rate guard: level " + guardLevel + " -> " + level + " (camera frames " + cameraFrames + ", processed " + processedFrames + ")");
+            net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + guardLevel + " -> " + level);
             guardLevel = level;
         }
+        diagnostics(now);
+    }
+
+    // diagnostics: one line a second while recording, and a summary at the end (GL thread)
+    private long diagLastNs = 0, diagLastCamera = 0, diagSamples = 0;
+    private double diagFpsSum = 0;
+    private float diagMinFps = Float.MAX_VALUE, diagMinCameraFps = Float.MAX_VALUE, diagMaxGpuMs = 0, diagMaxAnalysisMs = 0;
+    private int diagMaxLoad = 0;
+
+    private void diagnostics(long now) {
+        if( diagLastNs == 0 ) {
+            diagLastNs = now;
+            diagLastCamera = cameraFrames;
+            return;
+        }
+        double dt = (now - diagLastNs) / 1.0e9;
+        if( dt < 1.0 )
+            return;
+        float camera_fps = (float)((cameraFrames - diagLastCamera) / dt);
+        diagLastNs = now;
+        diagLastCamera = cameraFrames;
+        float fps = meter.getFps();
+        float gpu = meter.getProcessMs();
+        float analysis = stabilizing ? getAnalysisMs() : -1.0f;
+        diagSamples++;
+        diagFpsSum += fps;
+        diagMinFps = Math.min(diagMinFps, fps);
+        diagMinCameraFps = Math.min(diagMinCameraFps, camera_fps);
+        diagMaxGpuMs = Math.max(diagMaxGpuMs, gpu);
+        diagMaxAnalysisMs = Math.max(diagMaxAnalysisMs, analysis);
+        diagMaxLoad = Math.max(diagMaxLoad, loadLevel);
+        net.sourceforge.opencamera.ElsDiagnostics.sample(String.format(java.util.Locale.US,
+                "%.1f, %.1f, %d, %d, %.1f, %.1f, %s, %.2f, %d, %d, %d, %.2f",
+                fps, camera_fps, meter.getDroppedFrames(), lateFrames, gpu, analysis,
+                stabilizing ? ElsMotionEstimator.statusName(getTrackingStatus()) : "-",
+                stabilizing ? getCorrectionFraction() : 1.0f, loadLevel, guardLevel, getThermalStatus(), toneGamma));
+    }
+
+    /** The summary of this recording, for the diagnostics log. */
+    private String diagnosticsSummary() {
+        if( diagSamples == 0 )
+            return "ELS recording summary: under a second, no measurements";
+        return String.format(java.util.Locale.US,
+                "ELS recording summary: %d s, %dx%d -> %dx%d, out fps avg %.1f min %.1f, camera fps min %.1f, dropped %d, late %d, "
+                        + "GPU ms max %.1f, analysis ms max %.1f, load level max %d, guard level %d, stabilizing %b",
+                diagSamples, inputWidth, inputHeight, width, height, diagFpsSum / diagSamples, diagMinFps, diagMinCameraFps,
+                meter.getDroppedFrames(), lateFrames, diagMaxGpuMs, diagMaxAnalysisMs, diagMaxLoad, guardLevel, stabilizing);
     }
 
     /** Whether the de-sharpen filter's extra texture reads are skipped to keep up. */
@@ -1026,6 +1075,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( released )
             return;
         released = true;
+        net.sourceforge.opencamera.ElsDiagnostics.event(diagnosticsSummary());
         final CountDownLatch latch = new CountDownLatch(1);
         boolean posted = handler.post(new Runnable() {
             @Override
@@ -1941,6 +1991,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to record frame: " + e);
+            net.sourceforge.opencamera.ElsDiagnostics.error("ELS failed to record a frame", e);
         }
         ringFrame[slot] = -1;
         nextOutputIndex = index + 1;

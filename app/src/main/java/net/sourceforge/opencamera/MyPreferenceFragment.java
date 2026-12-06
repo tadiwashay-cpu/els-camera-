@@ -364,6 +364,36 @@ public class MyPreferenceFragment extends PreferenceFragment implements OnShared
         }
 
         {
+            // ELS: diagnostics log
+            final Preference pref = findPreference("preference_els_diagnostics_log");
+            if( pref != null ) {
+                pref.setOnPreferenceClickListener(new OnPreferenceClickListener() {
+                    @Override
+                    public boolean onPreferenceClick(Preference arg0) {
+                        startActivity(new Intent(MyPreferenceFragment.this.getActivity(), ElsDiagnosticsActivity.class));
+                        return false;
+                    }
+                });
+            }
+            final Preference enabled = findPreference(ElsDiagnostics.PREF_ENABLED);
+            if( enabled != null ) {
+                enabled.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                    @Override
+                    public boolean onPreferenceChange(Preference preference, Object newValue) {
+                        // read once saved
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                            @Override
+                            public void run() {
+                                ElsDiagnostics.refreshEnabled(preference.getContext());
+                            }
+                        });
+                        return true;
+                    }
+                });
+            }
+        }
+
+        {
             // ELS: capability report
             final Preference pref = findPreference("preference_els_capability_report");
             pref.setOnPreferenceClickListener(new OnPreferenceClickListener() {

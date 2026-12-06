@@ -1297,6 +1297,17 @@
     <string name="preference_els_highlights">Soft highlights</string>
     <string name="preference_els_highlights_summary">Bright areas fade gently to white instead of turning into flat patches of colour</string>
     <string name="preference_els_local_tone">Local brightness</string>
+    <string name="els_ui_switch_failed">Couldn\'t switch, please try again</string>
+    <string name="preference_els_diagnostics">Record diagnostics</string>
+    <string name="preference_els_diagnostics_summary">Keeps a log on this phone of how recordings perform (frame rates, timings, temperature) and of any crash, to help find bugs. Nothing leaves the phone unless you export it</string>
+    <string name="els_diagnostics">ELS diagnostics log</string>
+    <string name="els_diagnostics_summary">View, copy, share or save the log of recent app runs</string>
+    <string name="els_diagnostics_save">Save</string>
+    <string name="els_diagnostics_clear">Clear</string>
+    <string name="els_diagnostics_saved">Saved in Downloads/ELS</string>
+    <string name="els_diagnostics_save_failed">Couldn\'t save the log</string>
+    <string name="els_diagnostics_save_old_android">Saving needs Android 10 or later: use Share or Copy</string>
+    <string name="els_diagnostics_empty">No log yet</string>
     <string name="preference_els_steady_fps">Steady frame rate at night</string>
     <string name="preference_els_steady_fps_summary">Keeps video at its full frame rate in low light, so fast movement stays smooth. Turn off to let it drop to 15 fps for a brighter picture</string>
     <string name="preference_els_skin_sky">Natural skin and sky</string>

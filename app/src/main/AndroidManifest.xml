@@ -81,6 +81,14 @@
             android:exported="false"
         >
         </activity>
+        <!-- ELS: diagnostics log -->
+        <activity
+            android:name="net.sourceforge.opencamera.ElsDiagnosticsActivity"
+            android:label="@string/els_diagnostics"
+            android:theme="@android:style/Theme.DeviceDefault"
+            android:exported="false"
+        >
+        </activity>
         <!-- ELS: capability report -->
         <activity
             android:name="net.sourceforge.opencamera.ElsCapabilityActivity"
