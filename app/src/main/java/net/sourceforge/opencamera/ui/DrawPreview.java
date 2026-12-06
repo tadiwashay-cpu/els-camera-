@@ -92,21 +92,12 @@ public class DrawPreview {
     private boolean show_free_memory_pref;
     private boolean show_iso_pref;
     private boolean show_video_max_amp_pref;
-    // ELS: recording HUD (capture/output size, fps, dropped frames, GPU time, file size, temperature)
-    private boolean show_els_hud_pref;
-    private String els_hud_line1;
-    private String els_hud_line2;
-    private String els_hud_line3; // stabilization tracking
     private boolean els_stabilize_on; // ELS stabilization on
     private boolean show_els_crop_guide; // ... with its frame on the preview, rather than the preview showing only the recorded part
     private boolean els_quality_capture;
     private net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode els_stabilize_mode = net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.get(0);
     private long els_guide_check_time;
     private boolean els_guide_size_ok;
-    private boolean els_hud_warning;
-    private long last_els_hud_time;
-    private long last_els_temperature_time;
-    private String els_temperature_string;
     private boolean show_zoom_pref;
     private boolean show_battery_pref;
     private boolean show_angle_pref;
@@ -690,7 +681,6 @@ public class DrawPreview {
         show_free_memory_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowFreeMemoryPreferenceKey, false);
         show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, false);
         show_video_max_amp_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowVideoMaxAmpPreferenceKey, false);
-        show_els_hud_pref = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_HUD, true);
         els_stabilize_on = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT);
         show_els_crop_guide = sharedPreferences.getBoolean(ELS_PREVIEW_FRAME_PREF, false);
         els_quality_capture = net.sourceforge.opencamera.cameracontroller.ElsRenderer.CAPTURE_QUALITY.equals(sharedPreferences.getString(
@@ -1862,39 +1852,6 @@ public class DrawPreview {
         return number_string;
     }
 
-    /** ELS: refreshes the recording HUD text, at most twice a second (it reads the file system).
-     *  Line 1: capture and recording size, fps, dropped frames. Line 2: time per frame in the GPU
-     *  stage (including waiting for the encoder), file size, battery temperature. Warns (yellow) if
-     *  the fps falls below the target or a frame takes longer than the frame interval.
-     */
-    private void updateElsHud(long time_ms) {
-        // ELS: kept simple: the recording frame rate and the phone's temperature, nothing else
-        Preview preview = main_activity.getPreview();
-        if( last_els_hud_time != 0 && time_ms >= last_els_hud_time && time_ms < last_els_hud_time + 500 )
-            return;
-        last_els_hud_time = time_ms;
-        CameraController camera_controller = preview.getCameraController();
-        CameraController.ElsStatus status = camera_controller == null ? null : camera_controller.getElsStatus();
-        StringBuilder line = new StringBuilder();
-        if( status != null && status.fps > 0.0f )
-            line.append(String.format(Locale.US, "%.0f fps", status.fps));
-        if( last_els_temperature_time == 0 || time_ms > last_els_temperature_time + 10000 ) {
-            last_els_temperature_time = time_ms;
-            Intent battery_status = main_activity.registerReceiver(null, battery_ifilter);
-            int temperature = battery_status == null ? -1 : battery_status.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
-            els_temperature_string = temperature > 0 ? String.format(Locale.US, "%.0f\u00B0C", temperature / 10.0f) : null;
-        }
-        if( els_temperature_string != null ) {
-            if( line.length() > 0 )
-                line.append(" \u00B7 ");
-            line.append(els_temperature_string);
-        }
-        els_hud_line1 = line.length() > 0 ? line.toString() : null;
-        els_hud_line2 = null;
-        els_hud_line3 = null;
-        els_hud_warning = false;
-    }
-
     /** ELS: whether the preview shows the camera's whole view with a frame around the part that
      *  will be recorded (true), or only the recorded part (false, the default).
      */
@@ -2243,36 +2200,8 @@ public class DrawPreview {
                     applicationInterface.drawTextWithBackground(canvas, p, getContext().getResources().getString(R.string.screen_lock_message_1), color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
                     pixels_offset_y += text_y;
                 }
-                // ELS: the recording time is shown in the top bar, not on the preview
-                if( show_els_hud_pref && !preview.isVideoRecordingPaused() ) {
-                    // ELS: HUD above the recording time, written bottom to top
-                    try {
-                        updateElsHud(time_ms);
-                    }
-                    catch(RuntimeException e) {
-                        Log.e(TAG, "ELS HUD failed: " + e);
-                        long now = System.currentTimeMillis();
-                        if( now - els_draw_error_time > 5000 ) {
-                            els_draw_error_time = now;
-                            net.sourceforge.opencamera.ElsDiagnostics.error("ELS HUD failed", e);
-                        }
-                    }
-                    int hud_color = Color.WHITE;
-                    p.setTextSize(11 * scale_font + 0.5f); // convert dps to pixels
-                    if( els_hud_line3 != null ) {
-                        applicationInterface.drawTextWithBackground(canvas, p, els_hud_line3, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
-                        pixels_offset_y += text_y;
-                    }
-                    if( els_hud_line2 != null ) {
-                        applicationInterface.drawTextWithBackground(canvas, p, els_hud_line2, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
-                        pixels_offset_y += text_y;
-                    }
-                    if( els_hud_line1 != null ) {
-                        applicationInterface.drawTextWithBackground(canvas, p, els_hud_line1, hud_color, Color.BLACK, canvas.getWidth() / 2, text_base_y - pixels_offset_y);
-                        pixels_offset_y += text_y;
-                    }
-                    p.setTextSize(14 * scale_font + 0.5f); // convert dps to pixels
-                }
+                // ELS: the recording time is in the top bar, and the frame rate and temperature under
+                // the stability meter (ElsCameraUI), not on the preview
                 if( show_video_max_amp_pref && !preview.isVideoRecordingPaused() ) {
                     // audio amplitude
                     if( !this.has_video_max_amp || time_ms > this.last_video_max_amp_time + 50 ) {

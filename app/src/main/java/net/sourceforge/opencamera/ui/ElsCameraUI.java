@@ -112,7 +112,11 @@ public class ElsCameraUI {
     private TextView rec_time;
     private ImageView menu_button;
     private LinearLayout stability;
+    private LinearLayout stability_bars_row;
     private final View [] stability_bars = new View[5];
+    private TextView hud_text; // under the bars: recording frame rate and phone temperature
+    private long hud_temperature_time;
+    private String hud_temperature;
     private LinearLayout bottom;
     private LinearLayout zoom_row;
     private LinearLayout mode_strip;
@@ -145,7 +149,7 @@ public class ElsCameraUI {
     private String modes_key, zoom_key, flash_key, pill_key;
     private long last_refresh_error = 0;
     private Bitmap last_thumb;
-    private int insets_top, insets_bottom;
+    private int insets_top, insets_bottom, insets_left, insets_right;
 
     private final Runnable tick = new Runnable() {
         @Override
@@ -172,7 +176,55 @@ public class ElsCameraUI {
 
     public ElsCameraUI(MainActivity main_activity) {
         this.main_activity = main_activity;
-        this.dp = main_activity.getResources().getDisplayMetrics().density;
+        // controls a little smaller on small phones and a little bigger on tablets, so they suit
+        // the screen (the layout itself also adapts: see the Bounded layouts)
+        int smallest_dp = main_activity.getResources().getConfiguration().smallestScreenWidthDp;
+        float scale = smallest_dp > 0 && smallest_dp < 340 ? 0.88f : smallest_dp >= 600 ? 1.12f : 1.0f;
+        this.dp = main_activity.getResources().getDisplayMetrics().density * scale;
+    }
+
+    /** A LinearLayout no wider than max_width (pixels, 0 for no limit), and if height_fraction is
+     *  set, exactly that share of the height its parent offers: panels stay a comfortable size
+     *  on tablets and in landscape, and follow the screen when it rotates. */
+    static class BoundedLinearLayout extends LinearLayout {
+        int max_width;
+        float height_fraction;
+
+        BoundedLinearLayout(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(boundWidth(widthMeasureSpec, max_width), boundHeight(heightMeasureSpec, height_fraction));
+        }
+    }
+
+    /** As BoundedLinearLayout, for a FrameLayout. */
+    static class BoundedFrameLayout extends FrameLayout {
+        int max_width;
+
+        BoundedFrameLayout(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            super.onMeasure(boundWidth(widthMeasureSpec, max_width), heightMeasureSpec);
+        }
+    }
+
+    private static int boundWidth(int spec, int max_width) {
+        int mode = View.MeasureSpec.getMode(spec);
+        if( max_width <= 0 || mode == View.MeasureSpec.UNSPECIFIED || View.MeasureSpec.getSize(spec) <= max_width )
+            return spec;
+        return View.MeasureSpec.makeMeasureSpec(max_width, mode);
+    }
+
+    private static int boundHeight(int spec, float fraction) {
+        if( fraction <= 0.0f || View.MeasureSpec.getMode(spec) == View.MeasureSpec.UNSPECIFIED )
+            return spec;
+        return View.MeasureSpec.makeMeasureSpec((int)(View.MeasureSpec.getSize(spec) * fraction), View.MeasureSpec.EXACTLY);
     }
 
     private int dp(float v) {
@@ -208,6 +260,9 @@ public class ElsCameraUI {
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 insets_top = insets.getSystemWindowInsetTop();
                 insets_bottom = insets.getSystemWindowInsetBottom();
+                // in landscape, a camera cutout or the navigation bar can be at a side
+                insets_left = insets.getSystemWindowInsetLeft();
+                insets_right = insets.getSystemWindowInsetRight();
                 applyInsets();
                 return insets;
             }
@@ -276,11 +331,12 @@ public class ElsCameraUI {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams)top_bar.getLayoutParams();
         lp.height = insets_top + dp(56);
         top_bar.setLayoutParams(lp);
-        top_bar.setPadding(dp(12), insets_top, dp(12), 0);
+        top_bar.setPadding(dp(12) + insets_left, insets_top, dp(12) + insets_right, 0);
         lp = (FrameLayout.LayoutParams)stability.getLayoutParams();
         lp.topMargin = insets_top + dp(56 + 12);
+        lp.rightMargin = dp(16) + insets_right;
         stability.setLayoutParams(lp);
-        bottom.setPadding(0, 0, 0, insets_bottom);
+        bottom.setPadding(insets_left, 0, insets_right, insets_bottom);
         menu_panel.setPadding(dp(20), insets_top + dp(14), dp(20), dp(22));
         sheet_panel.setPadding(dp(18), dp(10), dp(18), dp(24) + insets_bottom);
     }
@@ -408,7 +464,21 @@ public class ElsCameraUI {
             bars.addView(b, lp);
             stability_bars[i] = b;
         }
-        stability.addView(bars, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.END;
+        stability.addView(bars, blp);
+        stability_bars_row = bars;
+
+        // the recording's frame rate and the phone's temperature, under the bars
+        hud_text = new TextView(main_activity);
+        hud_text.setTextColor(Color.WHITE);
+        hud_text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hud_text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        hud_text.setSingleLine(true);
+        hud_text.setGravity(Gravity.END);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.gravity = Gravity.END;
+        stability.addView(hud_text, hlp);
         stability.setVisibility(View.GONE);
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
         lp.topMargin = dp(56 + 12);
@@ -448,10 +518,14 @@ public class ElsCameraUI {
         panel.setClickable(true); // taps on the panel don't focus the camera below
         bottom.addView(panel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // gallery / shutter / switch camera
-        FrameLayout row = new FrameLayout(main_activity);
+        // gallery / shutter / switch camera: on wide screens (tablets, landscape) kept together in
+        // the middle rather than spread to the far edges
+        BoundedFrameLayout row = new BoundedFrameLayout(main_activity);
+        row.max_width = dp(440);
         row.setPadding(dp(40), dp(16), dp(40), dp(24));
-        panel.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(124)));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(124));
+        rlp.gravity = Gravity.CENTER_HORIZONTAL;
+        panel.addView(row, rlp);
 
         thumb_frame = new FrameLayout(main_activity);
         thumb_frame.setBackground(roundStroke(0xFF2C2C2E, 24, 0xCCFFFFFF, 1.5f));
@@ -815,9 +889,13 @@ public class ElsCameraUI {
     private void refreshStability(Preview preview, boolean recording) {
         CameraController controller = preview.getCameraController();
         CameraController.ElsStatus status = recording && controller != null ? controller.getElsStatus() : null;
-        boolean visible = status != null && status.stabilizing;
-        show(stability, visible);
-        if( !visible )
+        boolean bars_visible = status != null && status.stabilizing;
+        boolean hud_visible = recording && !preview.isVideoRecordingPaused()
+                && prefs().getBoolean(ElsRenderer.PREF_HUD, true) && refreshHud(status);
+        show(stability, bars_visible || hud_visible);
+        show(hud_text, hud_visible);
+        show(stability_bars_row, bars_visible);
+        if( !bars_visible )
             return;
         int bars;
         switch( status.tracking_status ) {
@@ -830,6 +908,37 @@ public class ElsCameraUI {
             GradientDrawable d = (GradientDrawable)stability_bars[i].getBackground();
             d.setColor(i < bars ? GOLD : 0x4DFFFFFF);
         }
+    }
+
+    /** Sets the text under the stability bars: the recording frame rate and the phone's
+     *  (battery) temperature. Returns false if there is nothing to show. */
+    private boolean refreshHud(CameraController.ElsStatus status) {
+        long now = System.currentTimeMillis();
+        if( hud_temperature_time == 0 || now < hud_temperature_time || now > hud_temperature_time + 10000 ) {
+            hud_temperature_time = now;
+            hud_temperature = null;
+            try {
+                android.content.Intent battery = main_activity.registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+                int t = battery == null ? -1 : battery.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, -1);
+                if( t > 0 )
+                    hud_temperature = String.format(Locale.US, "%.0f\u00B0C", t / 10.0f);
+            }
+            catch(RuntimeException e) {
+                // no temperature
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if( status != null && status.fps > 0.0f )
+            sb.append(String.format(Locale.US, "%.0f fps", status.fps));
+        if( hud_temperature != null ) {
+            if( sb.length() > 0 )
+                sb.append(" \u00B7 ");
+            sb.append(hud_temperature);
+        }
+        if( sb.length() == 0 )
+            return false;
+        setText(hud_text, sb.toString());
+        return true;
     }
 
     private void refreshZoom(Preview preview) {
@@ -1054,7 +1163,9 @@ public class ElsCameraUI {
         overlay.addView(more, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // the panel itself sits in the bottom bar, just above the mode strip
-        more_panel = new LinearLayout(main_activity);
+        BoundedLinearLayout bounded_more = new BoundedLinearLayout(main_activity);
+        bounded_more.max_width = dp(560);
+        more_panel = bounded_more;
         more_panel.setOrientation(LinearLayout.VERTICAL);
         more_panel.setClickable(true);
         more_panel.setPadding(dp(16), dp(18), dp(16), dp(6));
@@ -1064,6 +1175,7 @@ public class ElsCameraUI {
         lp.leftMargin = dp(12);
         lp.rightMargin = dp(12);
         lp.bottomMargin = dp(6);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
         bottom.addView(more_panel, 0, lp);
     }
 
@@ -1208,7 +1320,9 @@ public class ElsCameraUI {
         menu.setVisibility(View.GONE);
         overlay.addView(menu, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        menu_panel = new LinearLayout(main_activity);
+        BoundedLinearLayout bounded_menu = new BoundedLinearLayout(main_activity);
+        bounded_menu.max_width = dp(560);
+        menu_panel = bounded_menu;
         menu_panel.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.BLACK);
@@ -1218,7 +1332,7 @@ public class ElsCameraUI {
         menu_panel.setElevation(dp(8));
         menu_panel.setClickable(true);
         menu_panel.setPadding(dp(20), dp(14), dp(20), dp(22));
-        menu.addView(menu_panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        menu.addView(menu_panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
     }
 
     private void openMenu() {
@@ -1487,8 +1601,21 @@ public class ElsCameraUI {
         String current = preview.getVideoQualityHander().getCurrentVideoQuality();
         int selected = shown.indexOf(current);
         String [] arr = new String[labels.size()];
-        for(int i = 0; i < arr.length; i++)
-            arr[i] = labels.get(i) + "\n" + fps + "FPS";
+        for(int i = 0; i < arr.length; i++) {
+            String shown_fps = fps;
+            if( "default".equals(fps_pref) ) {
+                // sizes this phone records at 24 fps with ELS (see Preview.elsRecordsAt24())
+                try {
+                    android.media.CamcorderProfile profile = preview.getCamcorderProfile(shown.get(i));
+                    if( preview.elsRecordsAt24(profile.videoFrameWidth, profile.videoFrameHeight) )
+                        shown_fps = "24";
+                }
+                catch(RuntimeException e) {
+                    // keep the normal rate
+                }
+            }
+            arr[i] = labels.get(i) + "\n" + shown_fps + "FPS";
+        }
         menu_panel.addView(pillChooser(arr, selected, new Pick() {
             @Override
             public void pick(int index) {
@@ -1563,7 +1690,10 @@ public class ElsCameraUI {
         sheet.setVisibility(View.GONE);
         overlay.addView(sheet, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        sheet_panel = new LinearLayout(main_activity);
+        BoundedLinearLayout bounded_sheet = new BoundedLinearLayout(main_activity);
+        bounded_sheet.max_width = dp(600);
+        bounded_sheet.height_fraction = 0.86f; // of the screen, whichever way up it is
+        sheet_panel = bounded_sheet;
         sheet_panel.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(SHEET_BG);
@@ -1572,8 +1702,7 @@ public class ElsCameraUI {
         sheet_panel.setBackground(bg);
         sheet_panel.setClickable(true); // don't let taps fall through to close
         sheet_panel.setPadding(dp(18), dp(10), dp(18), dp(24));
-        int max_h = (int)(main_activity.getResources().getDisplayMetrics().heightPixels * 0.86f);
-        sheet.addView(sheet_panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, max_h, Gravity.BOTTOM));
+        sheet.addView(sheet_panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
 
         View grabber = new View(main_activity);
         grabber.setBackground(round(0xFF48484A, dp(3)));

@@ -284,7 +284,7 @@ public class CameraController2 extends CameraController {
     private final ElsFrameMeter els_camera_meter = new ElsFrameMeter();
     private static final int ELS_MAX_CAPTURE_WIDTH = 2560;
     /** Capture sizes with this many pixels or more were too slow for the phone (see ElsFrameRateGuard). */
-    private static final String ELS_SLOW_CAPTURE_PREF = "els_slow_capture_pixels";
+    private static final String ELS_SLOW_CAPTURE_PREF = ElsRenderer.PREF_SLOW_CAPTURE_PIXELS;
     /** Recordings capturing this many pixels or more start with the lighter work. */
     private static final String ELS_LIGHTER_PREF = "els_lighter_capture_pixels";
     private static final float ELS_MAX_CAPTURE_SCALE = 1.5f;
@@ -1482,10 +1482,24 @@ public class CameraController2 extends CameraController {
             renderer.setGuardListener(null);
             if( saveElsGuardFindings(renderer) )
                 showElsToast("ELS will use a lighter capture size so videos keep a smooth frame rate");
-            else if( renderer.recordingSizeTooBig() )
-                showElsToast(String.format(java.util.Locale.US,
-                        "This phone only managed about %.0f fps with ELS at %dx%d. For smooth video, record at a smaller size such as 1920x1080",
-                        renderer.getAverageFps(), renderer.getWidth(), renderer.getHeight()));
+            else if( renderer.recordingSizeTooBig() ) {
+                long pixels = renderer.getWidth() * (long)renderer.getHeight();
+                if( pixels <= ElsRenderer.MAX_PIXELS_AT_30 ) {
+                    // already 1080p or smaller: nothing smaller to suggest
+                    net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
+                            "ELS: this recording averaged about %.0f fps", renderer.getAverageFps()));
+                }
+                else if( renderer.getTargetFps() > 25.0 && hasElsFpsRangeTo(24) ) {
+                    showElsToast(String.format(java.util.Locale.US,
+                            "This phone managed about %.0f fps with ELS at %dx%d, so this size will record at 24 fps from now on. Choose 30 FPS in Settings to keep 30",
+                            renderer.getAverageFps(), renderer.getWidth(), renderer.getHeight()));
+                }
+                else {
+                    showElsToast(String.format(java.util.Locale.US,
+                            "This phone only managed about %.0f fps with ELS at %dx%d. For smooth video, record at 1920x1080",
+                            renderer.getAverageFps(), renderer.getWidth(), renderer.getHeight()));
+                }
+            }
             renderer.release();
         }
     }
@@ -1501,12 +1515,49 @@ public class CameraController2 extends CameraController {
             // start later recordings at this capture size (or bigger) with the lighter work
             sp.edit().putLong(ELS_LIGHTER_PREF, pixels).apply();
         }
+        long recording_pixels = renderer.getWidth() * (long)renderer.getHeight();
+        if( renderer.recordingSizeTooBig() && recording_pixels > ElsRenderer.MAX_PIXELS_AT_30 && renderer.getTargetFps() > 25.0
+                && recording_pixels < sp.getLong(ElsRenderer.PREF_24FPS_PIXELS, Long.MAX_VALUE) ) {
+            // this phone couldn't keep up with ELS at 30 fps at this size: record it at 24 from now on
+            Log.d(TAG, "ELS recording " + renderer.getWidth() + "x" + renderer.getHeight() + " too slow at 30 fps: 24 fps from now on");
+            sp.edit().putLong(ElsRenderer.PREF_24FPS_PIXELS, recording_pixels).apply();
+            net.sourceforge.opencamera.ElsDiagnostics.event("ELS: " + renderer.getWidth() + "x" + renderer.getHeight()
+                    + " couldn't keep up at 30 fps, this size and bigger will record at 24 fps");
+        }
         if( renderer.captureTooSlow() ) {
             // this phone couldn't keep up with the bigger capture: use a smaller one from now on
             Log.d(TAG, "ELS capture " + renderer.getInputWidth() + "x" + renderer.getInputHeight() + " too slow for this phone");
             if( pixels < sp.getLong(ELS_SLOW_CAPTURE_PREF, Long.MAX_VALUE) )
                 sp.edit().putLong(ELS_SLOW_CAPTURE_PREF, pixels).apply();
             return true;
+        }
+        return false;
+    }
+
+    /** ELS: the camera's exposure frame rate ranges, for the diagnostics log. */
+    private String describeElsFpsRanges() {
+        List<int[]> ranges = ae_fps_ranges;
+        if( ranges == null )
+            return "unknown";
+        StringBuilder sb = new StringBuilder();
+        for(int[] r : ranges) {
+            if( r == null || r.length < 2 )
+                continue;
+            if( sb.length() > 0 )
+                sb.append(' ');
+            sb.append(r[0]).append('-').append(r[1]);
+        }
+        return sb.toString();
+    }
+
+    /** ELS: whether the camera has an exposure frame rate range topping out at exactly fps. */
+    private boolean hasElsFpsRangeTo(int fps) {
+        List<int[]> ranges = ae_fps_ranges;
+        if( ranges == null )
+            return false;
+        for(int[] r : ranges) {
+            if( r != null && r.length >= 2 && r[1] == fps )
+                return true;
         }
         return false;
     }
@@ -1693,7 +1744,8 @@ public class CameraController2 extends CameraController {
                 + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames, " + renderer.getStoredFrames() + " stored, memory "
                         + (renderer.getFrameMemoryUsed() >> 20) + " MB of " + (renderer.getFrameMemoryWanted() >> 20) + " MB wanted)" : "")
                 + ", OIS " + (stabilizing && supports_optical_stabilization ? "on" : supports_optical_stabilization ? "camera default" : "none")
-                + ", camera EIS " + camera_settings.video_stabilization + ", noise reduction " + (stabilizing && want_noise_reduction));
+                + ", camera EIS " + camera_settings.video_stabilization + ", noise reduction " + (stabilizing && want_noise_reduction)
+                + ", camera frame rate ranges " + describeElsFpsRanges());
         final ElsRenderer guarded = renderer;
         renderer.setGuardListener(new Runnable() {
             @Override

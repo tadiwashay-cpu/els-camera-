@@ -3770,6 +3770,15 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
                     }
                 }
             }
+            if( !has_capture_rate_factor && !video_high_speed && video_profile.videoCaptureRate > 24 && video_profile.videoCaptureRate <= 30
+                    && elsRecordsAt24(video_profile.videoFrameWidth, video_profile.videoFrameHeight) ) {
+                // ELS: this phone couldn't keep up with ELS at 30 fps at this size: 24 fps, steady,
+                // rather than 30 that keeps dropping to 22-27
+                if( MyDebug.LOG )
+                    Log.d(TAG, "ELS: record at 24 fps at this size");
+                video_profile.videoFrameRate = 24;
+                video_profile.videoCaptureRate = 24;
+            }
         }
         else {
             try {
@@ -4993,6 +5002,43 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         return max_encoder_bitrate;
     }
 
+    /** ELS: whether, at the normal ("default") frame rate, a recording of this size is made at
+     *  24 fps rather than 30: ELS on, the size above 1080p and at least as big as one this phone
+     *  couldn't keep up with at 30 (learned, see CameraController2), and the camera able to run
+     *  at exactly 24.
+     */
+    public boolean elsRecordsAt24(int width, int height) {
+        if( !using_android_l || camera_controller == null || width <= 0 || height <= 0 )
+            return false;
+        if( width * (long)height <= net.sourceforge.opencamera.cameracontroller.ElsRenderer.MAX_PIXELS_AT_30 )
+            return false;
+        android.content.SharedPreferences sp = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext());
+        // learned from a recording at this size, or from a capture this big being too slow even
+        // for a smaller recording (then a recording this big, captured at its own size, is too)
+        long limit = Math.min(sp.getLong(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_24FPS_PIXELS, Long.MAX_VALUE),
+                sp.getLong(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_SLOW_CAPTURE_PIXELS, Long.MAX_VALUE));
+        if( width * (long)height < limit )
+            return false;
+        if( !sp.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT) )
+            return false;
+        return chooseRangeTo(camera_controller.getSupportedPreviewFpsRange(), 24000) != null;
+    }
+
+    /** ELS: the frame rate range that tops out at exactly fps (in thousandths), the steadiest
+     *  (highest minimum) if there are several; null if none. */
+    public static int [] chooseRangeTo(List<int []> fps_ranges, int fps) {
+        if( fps_ranges == null )
+            return null;
+        int [] best = null;
+        for(int [] r : fps_ranges) {
+            if( r == null || r.length < 2 || r[1] != fps )
+                continue;
+            if( best == null || r[0] > best[0] )
+                best = r;
+        }
+        return best == null ? null : new int[]{best[0], best[1]};
+    }
+
     public static int [] chooseLowLightVideoFps(List<int []> fps_ranges, int video_frame_rate) {
         int [] best = null;
         for(int [] r : fps_ranges) {
@@ -5104,7 +5150,10 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             if( fps_value.equals("default") && using_android_l && steady_fps ) {
                 // ELS: keep the full frame rate in low light too (smooth fast movement); the
                 // GPU stage brightens dark scenes instead
-                selected_fps = matchPreviewFpsToVideo(fps_ranges, (int)(profile.videoCaptureRate*1000));
+                // (24 fps, see elsRecordsAt24(): a range ending at 24, so the camera can't run faster)
+                selected_fps = profile.videoCaptureRate == 24 ? chooseRangeTo(fps_ranges, 24000) : null;
+                if( selected_fps == null )
+                    selected_fps = matchPreviewFpsToVideo(fps_ranges, (int)(profile.videoCaptureRate*1000));
                 if( MyDebug.LOG )
                     Log.d(TAG, "camera2 default fps video, steady range: " + Arrays.toString(selected_fps));
             }

@@ -366,8 +366,29 @@ Changes:
   stabilization crop; focus, lock and overlays follow). Settings > Video > "Show the
   stabilization margin" brings back the whole view with the gold frame.
 
-Next: a 12C log at 1440p and at 1080p to compare (with the encoder line); then the remaining
-Phase 9 items.
+Fourth set of 12C logs (build els.33):
+- The encoder is not the limit: it reports 2560x1440 at 30 supported (measured 31-69 fps) and
+  1080p at 55-122; the encoder wait stays 7-30 ms.
+- 1440p: the camera gave 15-18 fps and Android closed the app for memory while recording, with
+  the screen on (6 s in). 1080p: settles at about 29.6 fps at guard level 2, with brief dips
+  (analysis up to 100 ms while tracking is lost).
+- The size advice suggested 1920x1080 while recording at 1920x1080.
+Changes:
+- 24 fps for big sizes the phone can't do at 30: when a recording above 1080p stays well below
+  30 fps even with the lightest work (saved during the recording, as these runs may not reach
+  the end), or a capture that size was already too slow, later recordings at that size or
+  bigger are made at 24 fps (if the camera has a range ending at 24; the camera's ranges are now
+  in the log). Only with the normal ("default") frame rate: choosing 30 in Settings keeps 30.
+  The resolution menu shows 24FPS for those sizes.
+- The size advice is only for sizes above 1080p.
+- The recording frame rate and temperature are now under the stability bars (top right),
+  not on the preview.
+- The camera screen adapts to the screen: controls slightly smaller on small phones and
+  bigger on tablets; the shutter row, menu, More panel and ELS sheet keep a comfortable
+  maximum width, centred, on wide screens; the sheet's height follows the screen; side
+  insets (cutouts, navigation bar) are respected.
+
+Next: a 12C log with 1440p (now 24 fps) and 1080p; then the remaining Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

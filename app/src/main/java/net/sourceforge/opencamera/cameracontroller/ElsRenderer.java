@@ -104,6 +104,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final boolean PREF_STEADY_FPS_DEFAULT = true;
     public static final String PREF_NOISE_REDUCTION = "preference_els_noise_reduction";
     public static final boolean PREF_NOISE_REDUCTION_DEFAULT = true;
+    /** Learned: recordings this many pixels or more are made at 24 fps rather than 30, because
+     *  this phone couldn't keep up with ELS at 30 there (only sizes above 1080p). */
+    public static final String PREF_24FPS_PIXELS = "els_24fps_pixels";
+    /** Learned: capture sizes this many pixels or more were too slow for this phone at the
+     *  recording's frame rate (see CameraController2). */
+    public static final String PREF_SLOW_CAPTURE_PIXELS = "els_slow_capture_pixels";
+    /** Recording sizes up to this many pixels (1080p) are never capped at 24 fps. */
+    public static final long MAX_PIXELS_AT_30 = 1920L * 1088L;
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -982,7 +990,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // diagnostics: one line a second while recording, and a summary at the end (GL thread)
     private long diagLastNs = 0, diagLastCamera = 0, diagSamples = 0;
-    private double diagFpsSum = 0;
+    private double diagFpsSum = 0, diagFirstFps = 0;
     private float diagMinFps = Float.MAX_VALUE, diagMinCameraFps = Float.MAX_VALUE, diagMaxGpuMs = 0, diagMaxAnalysisMs = 0;
     private int diagMaxLoad = 0;
 
@@ -1002,6 +1010,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         float gpu = meter.getProcessMs();
         float analysis = stabilizing ? getAnalysisMs() : -1.0f;
         diagSamples++;
+        if( diagSamples == 1 )
+            diagFirstFps = fps;
         diagFpsSum += fps;
         diagMinFps = Math.min(diagMinFps, fps);
         diagMinCameraFps = Math.min(diagMinCameraFps, camera_fps);
@@ -1016,6 +1026,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 fps, camera_fps, meter.getDroppedFrames(), lateFrames, gpu, analysis,
                 stabilizing ? ElsMotionEstimator.statusName(getTrackingStatus()) : "-",
                 stabilizing ? getCorrectionFraction() : 1.0f, loadLevel, guardLevel, getThermalStatus(), toneGamma, tnrActive ? "yes" : "no", swap));
+        if( !diagTooBigReported && diagSamples >= 8 && recordingSizeTooBig() ) {
+            // save it now: big recordings on low-memory phones may not reach the end
+            diagTooBigReported = true;
+            Runnable listener = guardListener;
+            if( listener != null )
+                listener.run();
+        }
     }
 
     private long diagSwapMaxNs = 0; // the longest wait for the encoder in this second
@@ -1034,13 +1051,21 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      *  and the capture was already no bigger than the recording: the phone can't do ELS at
      *  this recording size, and a smaller one would be smooth. */
     public boolean recordingSizeTooBig() {
-        if( diagSamples < 5 || guardLevel < ElsFrameRateGuard.LEVEL_LIGHTEST )
+        // the first second (starting up) doesn't count
+        if( diagSamples < 6 || guardLevel < ElsFrameRateGuard.LEVEL_LIGHTEST )
             return false;
         if( inputWidth * (long)inputHeight > width * (long)height )
             return false; // captureTooSlow() handles this
         double target = 1.0e9 / nominalIntervalNs;
-        return diagFpsSum / diagSamples < 0.85 * target;
+        return (diagFpsSum - diagFirstFps) / (diagSamples - 1) < 0.85 * target;
     }
+
+    /** The recording's frame rate (from the camera's settings). */
+    public double getTargetFps() {
+        return 1.0e9 / nominalIntervalNs;
+    }
+
+    private boolean diagTooBigReported = false;
 
     /** The average output frame rate of this recording so far (0 if not measured). */
     public float getAverageFps() {
