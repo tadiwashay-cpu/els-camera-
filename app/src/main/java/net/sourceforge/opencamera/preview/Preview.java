@@ -5125,6 +5125,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         if( MyDebug.LOG )
             Log.d(TAG, "switchVideo()");
         net.sourceforge.opencamera.ElsDiagnostics.event("switch " + (is_video ? "video -> photo" : "photo -> video") + (during_startup ? " (startup)" : ""));
+        if( !is_video ) // ELS: get the stabilization's analysis compiled before recording starts
+            net.sourceforge.opencamera.cameracontroller.ElsWarmUp.start();
         if( camera_controller == null && during_startup ) {
             // if during_startup==false at least, we should allow switching to/from video mode if
             // camera failed to open (it may be that the failure to open is specific to video mode
@@ -9482,7 +9484,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     /** Returns the current zoom factor of the camera. Always returns 1.0f if zoom isn't supported.
      */
     public float getZoomRatio() {
-        if( zoom_ratios == null )
+        // ELS: the camera is closed for a moment while switching photo/video
+        if( zoom_ratios == null || camera_controller == null )
             return 1.0f;
         int zoom_factor = camera_controller.getZoom();
         return this.zoom_ratios.get(zoom_factor)/100.0f;

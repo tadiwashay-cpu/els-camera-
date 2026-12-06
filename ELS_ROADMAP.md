@@ -299,7 +299,21 @@ noise to about 70%. Costs 1 (RGBA) or 2 (compact) texture reads a pixel. Skipped
 frame rate guard lightens the work, at the governor's minimum level, when the next frame's
 motion isn't known yet, or when tracking is lost.
 
-Next: measure on the 12C with the diagnostics log; then the remaining Phase 9 items.
+First diagnostics log from the 12C (1440p, Standard): fixes (Dec 2026).
+- Video -> photo: Preview.getZoomRatio read the zoom while the camera was closed for the switch
+  (NullPointerException, caught by the new guard). Now 1.0 while closed.
+- About half the frames were recorded "late" (before their motion was known): 5 lookahead + 3
+  spare stored frames, and with every-other-frame analysis a frame waits for the next one. Now
+  up to 8 spare frames (at least 5, shortening the lookahead if memory is short); 1440p on the
+  12C: 13 frames, 72 MB.
+- The frame rate guard never acted: when ELS is slow, the camera slows down too (out 27, camera
+  27). With a fixed camera frame rate (steady fps) it now also compares with that rate (93%).
+- Noise reduction never ran: it was off at the load governor's lowest level, which a slow
+  phone sits at (it's about the CPU analysis). Now off when the phone is hot instead.
+- The first analyses took 0.4-0.6 s (code not compiled yet): ElsWarmUp runs the analysis on
+  made-up frames once when video mode opens.
+
+Next: another log from the 12C to check these; then the remaining Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

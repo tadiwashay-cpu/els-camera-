@@ -1625,6 +1625,10 @@ public class CameraController2 extends CameraController {
         Range<Integer> fps_range = camera_settings.ae_target_fps_range;
         if( fps_range != null && fps_range.getUpper() != null && fps_range.getUpper() > 0 )
             target_fps = fps_range.getUpper();
+        // a fixed frame rate (steady frame rate): the frame rate guard can then also tell when the
+        // camera is being held back by ELS being too slow to take its frames
+        if( fps_range != null && fps_range.getLower() != null && fps_range.getLower().equals(fps_range.getUpper()) )
+            renderer.setExpectedFps(target_fps);
         // with stabilization, a capture just big enough for the crop is enough (less for the phone to do)
         android.util.Size capture_size = want_quality ? chooseElsCaptureSize(renderer.getWidth(), renderer.getHeight(), target_fps,
                 want_stabilize ? stabilize_mode.cropZoom : 0.0) : null;
@@ -1672,7 +1676,7 @@ public class CameraController2 extends CameraController {
         }
         els_renderer = renderer;
         net.sourceforge.opencamera.ElsDiagnostics.event("ELS setup: target " + target_fps + " fps, stabilize " + stabilizing
-                + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames)" : "")
+                + (stabilizing ? " (" + stabilize_mode.name() + ", lookahead " + renderer.getLookaheadFrames() + " frames, " + renderer.getStoredFrames() + " stored)" : "")
                 + ", OIS " + (stabilizing && supports_optical_stabilization ? "on" : supports_optical_stabilization ? "camera default" : "none")
                 + ", camera EIS " + camera_settings.video_stabilization + ", noise reduction " + (stabilizing && want_noise_reduction));
         if( stabilizing )

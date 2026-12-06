@@ -7,8 +7,13 @@ package net.sourceforge.opencamera.cameracontroller;
  *  all the same and look like a lower frame rate rather than dropped frames.) Comparing the two
  *  counts also isn't fooled when the camera itself slows down in low light.
  *
- *  If, over about a second, fewer than 90% of the camera's frames are processed for
- *  SLOW_SECONDS, the work is stepped down:
+ *  But when ELS is too slow to take the camera's frames, the camera slows down too (it has
+ *  nowhere to put new frames), and the two counts agree at, say, 27 fps. So when the camera's
+ *  frame rate is fixed (steady frame rate, see setExpectedFps), the processed frames are also
+ *  compared with that rate.
+ *
+ *  If, over about a second, fewer than 90% of the camera's frames (or 93% of the fixed rate) are
+ *  processed for SLOW_SECONDS, the work is stepped down:
  *  - LEVEL_LIGHTER: the de-sharpen filter's extra texture reads are skipped, and only every other
  *    frame is analysed for stabilization.
  *  - LEVEL_LIGHTEST: as above, and the capture size is too big for this phone: later recordings
@@ -23,6 +28,9 @@ public class ElsFrameRateGuard {
     public static final int LEVEL_LIGHTEST = 2;
 
     static final double KEEP_UP_SHARE = 0.9;
+    /** Of the fixed frame rate: 28 of 30 fps. Over a window of about a second, a steady 30 fps
+     *  counts 30 or 31 frames, well clear of it. */
+    static final double KEEP_UP_EXPECTED = 0.93;
     static final double SLOW_SECONDS = 1.5;
     private static final double WINDOW_SECONDS = 1.0;
     private static final double SETTLE_SECONDS = 1.0; // ignore the start of the recording
@@ -32,6 +40,13 @@ public class ElsFrameRateGuard {
     private double windowStart = -1.0;
     private long windowCamera, windowProcessed;
     private double slowFor = 0.0;
+    private double expectedFps = 0.0;
+
+    /** The frame rate the camera is fixed at (steady frame rate), or 0 if it may vary (e.g. it
+     *  slows down in low light). */
+    public void setExpectedFps(double fps) {
+        expectedFps = fps > 0.0 ? fps : 0.0;
+    }
 
     /**
      * @param cameraFrames    Frames the camera has delivered so far.
@@ -64,7 +79,8 @@ public class ElsFrameRateGuard {
         windowProcessed = processedFrames;
         if( nowSeconds - startTime < SETTLE_SECONDS + WINDOW_SECONDS || camera <= 0 )
             return level;
-        boolean slow = processed < KEEP_UP_SHARE * camera;
+        boolean slow = processed < KEEP_UP_SHARE * camera
+                || (expectedFps > 0.0 && processed < KEEP_UP_EXPECTED * expectedFps * span);
         if( slow ) {
             slowFor += span;
             if( slowFor >= SLOW_SECONDS && level < LEVEL_LIGHTEST ) {

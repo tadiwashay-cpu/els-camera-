@@ -441,7 +441,15 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** Stored frames beyond the lookahead: the frame arriving, the frame whose grey copy is on its
      *  way back from the GPU, and the frame being analysed.
      */
-    private static final int EXTRA_SLOTS = 3;
+    private static final int EXTRA_SLOTS = 3; // the fewest stored frames beyond the lookahead
+    /** Stored frames wanted beyond the lookahead, for the frames still on their way through the
+     *  analysis: the one just stored, one waiting for its grey copy to be read back, one or two
+     *  being analysed, one more when only every other frame is analysed, and a couple for the
+     *  analysis thread being held up for a moment. With too few, frames get recorded before their
+     *  motion is known ("late"): at 1440p on a Redmi 12C, 3 left half the frames late. */
+    private static final int TRANSIT_SLOTS = 8;
+    /** When memory is short, the lookahead is shortened to keep at least this many. */
+    private static final int MIN_TRANSIT_SLOTS = 5;
     /** One frame analysed at a time: a frame waiting behind another would only arrive later, and
      *  the newest frame is the one worth analysing.
      */
@@ -1010,6 +1018,16 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         guardLevel = Math.max(guardLevel, ElsFrameRateGuard.LEVEL_LIGHTER);
     }
 
+    /** The frame rate the camera is fixed at, or 0 if it may vary. Call before recording starts. */
+    public void setExpectedFps(final double fps) {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                rateGuard.setExpectedFps(fps);
+            }
+        });
+    }
+
     /** Phase 9 temporal noise reduction (with stabilization only). Call before recording starts. */
     public void setNoiseReduction(boolean on) {
         noiseReduction = on;
@@ -1094,6 +1112,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      */
     public float getCorrectionFraction() {
         return correctionFraction;
+    }
+
+    public int getStoredFrames() {
+        int[] ring = ringFrame;
+        return ring != null ? ring.length : 0;
     }
 
     public int getLookaheadFrames() {
@@ -1370,10 +1393,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         int chromaW = (inW + 1) / 2, chromaH = (inH + 1) / 2;
         long frameBytes = compact ? (long)inW * inH + 2L * chromaW * chromaH : 4L * inW * inH;
         int wantLookahead = Math.max(2, (int)Math.round(frameRate * mode.lookaheadSeconds));
-        int slots = (int)Math.min(wantLookahead + EXTRA_SLOTS, frameMemoryBudget / frameBytes);
+        int slots = (int)Math.min(wantLookahead + TRANSIT_SLOTS, frameMemoryBudget / frameBytes);
         if( slots < 1 + EXTRA_SLOTS || !canStabilizeSize(inW, inH) )
             throw new RuntimeException("frames too large to store: " + inW + " x " + inH);
-        int lookahead = slots - EXTRA_SLOTS;
+        int transit = Math.max(EXTRA_SLOTS, Math.max(slots - wantLookahead, Math.min(MIN_TRANSIT_SLOTS, slots - 2)));
+        int lookahead = slots - transit;
 
         warp = new ElsWarp(inW, inH, focalNorm, cropZoom);
         if( !warp.fits(ElsMath.identity()) )
@@ -1984,9 +2008,11 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             meshTexCoordBuffer.put(meshTexCoords);
             meshTexCoordBuffer.position(0);
             // temporal noise reduction: the next stored frame, lined up with this one. Skipped
-            // when the phone can't keep up, when its motion isn't known yet, or tracking is lost
+            // when the GPU can't keep up (frame rate guard), when the phone is hot, when the next
+            // frame's motion isn't known yet, or tracking is lost. (Not tied to the load level:
+            // that's about the analysis on the CPU, and a slow phone sits at its lowest level)
             int next_slot = -1;
-            if( noiseReduction && !lightenFilter() && loadLevel < ElsLoadGovernor.LEVEL_MINIMUM
+            if( noiseReduction && !lightenFilter() && getThermalStatus() < ElsLoadGovernor.THERMAL_SEVERE
                     && trackingStatus != ElsMotionEstimator.STATUS_LOST ) {
                 double[] relative = smoother.relative(index, index + 1);
                 next_slot = relative != null ? slotOf(index + 1) : -1;

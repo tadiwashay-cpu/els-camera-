@@ -83,4 +83,27 @@ public class ElsFrameRateGuardTest {
         run(guard, time, counts, 1, 30, 15); // one slow second
         assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, time, counts, 5, 30, 30));
     }
+
+    @Test
+    public void steadyRateKeptUpStaysNormal() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.setExpectedFps(30);
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, new double[1], new long[2], 20, 30, 30));
+    }
+
+    @Test
+    public void cameraHeldBackBySlowProcessingStepsDown() {
+        // the Redmi 12C log at 1440p: the camera fixed at 30 fps, but only about 27 frames a
+        // second both arrive and get processed, as the camera has nowhere to put the rest
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.setExpectedFps(30);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, new double[1], new long[2], 5, 27, 27));
+    }
+
+    @Test
+    public void varyingRateIsNotJudgedByTheFixedOne() {
+        // without a fixed rate (low light may slow the camera), 27 of 27 is keeping up
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, new double[1], new long[2], 20, 27, 27));
+    }
 }

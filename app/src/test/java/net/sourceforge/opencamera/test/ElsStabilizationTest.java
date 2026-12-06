@@ -7,6 +7,7 @@ import net.sourceforge.opencamera.cameracontroller.ElsMath;
 import net.sourceforge.opencamera.cameracontroller.ElsMotionEstimator;
 import net.sourceforge.opencamera.cameracontroller.ElsPathSmoother;
 import net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode;
+import net.sourceforge.opencamera.cameracontroller.ElsWarmUp;
 import net.sourceforge.opencamera.cameracontroller.ElsWarp;
 
 import org.junit.Test;
@@ -1212,5 +1213,11 @@ public class ElsStabilizationTest {
             level = governor.update(15.0, frameMs, late);
         }
         assertEquals(ElsLoadGovernor.LEVEL_LIGHT, level);
+    }
+
+    /** The warm-up before recording analyses all its made-up frames without failing. */
+    @Test
+    public void warmUpRuns() {
+        assertEquals(12, ElsWarmUp.run(12, 60000000000L));
     }
 }
