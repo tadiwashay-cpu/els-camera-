@@ -324,6 +324,18 @@ than Auto asks the user to close background apps, and on opening video mode, if 
 short of what ELS expects plus 300 MB, a message says so (once per run). Free memory and the
 setting are in the diagnostics header, the memory used in the "ELS setup" line.
 
+Signature look (Dec 2026): after what reviewers describe of the iPhone 13 (warm, leaning
+orange-green; rich but not loud colour; lifted shadows; soft highlights; sharpening that spares
+smooth areas). A preset (dering 0.8, saturation 1.08, vibrance 0.25, contrast 1.02, warmth
++0.012, tint -0.003, tone +0.08) plus texture-only sharpening (ElsSharpen, tested in
+ElsSharpenTest): on brightness, only where the four neighbours' range is above 0.03 (full at
+0.08), easing off on strong edges (0.25-0.5), at most 10% past the neighbours' range, 30% on
+skin, none on sky. It reuses the halo removal's four texture reads. Skipped when the frame
+rate guard lightens the work. In Settings > Video > ELS video look and the camera screen's
+look picker; the warmth/tint/saturation/tone adjustments apply on top. Values to be tuned on
+the 12C from test clips. Tip: Settings > Processing > Edge mode Off (if the camera honours it)
+leaves the sharpening to ELS.
+
 Next: another log from the 12C to check these; then the remaining Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)

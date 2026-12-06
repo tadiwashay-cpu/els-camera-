@@ -70,6 +70,10 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** Only de-sharpens when the camera is still sharpening; resolved by CameraController2 to
      *  MODE_OFF or MODE_DESHARPEN before a renderer is made. */
     public static final int MODE_AUTO = 5;
+    /** Warm, bright and crisp, after what reviewers describe of the iPhone 13's look: warm with a
+     *  slight orange-green lean, rich but not loud colour, lifted shadows, soft highlights, and
+     *  sharpening only on texture (ElsSharpen). */
+    public static final int MODE_SIGNATURE = 6;
 
     public static final String PREF_MODE = "preference_els_mode";
     public static final String PREF_MODE_DEFAULT = "auto";
@@ -131,19 +135,25 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
 
     // indices into a parameter array
-    private static final int P_DERING = 0, P_SOFTEN = 1, P_SAT = 2, P_VIB = 3, P_CONTRAST = 4, P_WARM = 5, P_TINT = 6, P_TONE = 7;
-    private static final int N_PARAMS = 8;
+    private static final int P_DERING = 0, P_SOFTEN = 1, P_SAT = 2, P_VIB = 3, P_CONTRAST = 4, P_WARM = 5, P_TINT = 6, P_TONE = 7, P_SHARPEN = 8;
+    private static final int N_PARAMS = 9;
 
     /** Preset values, indexed by mode. Order: dering, soften, saturation, vibrance, contrast,
      *  warmth (+ is warmer), tint (+ is more magenta, - more green), tone (+ is a gentle S-curve,
-     *  - flattens and lifts shadows). These are starting values to be tuned by eye on the real phone.
+     *  - flattens and lifts shadows), texture sharpening (ElsSharpen). These are starting values to
+     *  be tuned by eye on the real phone.
      */
     private static final float[][] PRESETS = {
-            {0.0f, 0.00f, 1.00f, 0.00f, 1.00f, 0.000f, 0.000f,  0.00f}, // off (pass-through)
-            {0.7f, 0.15f, 1.05f, 0.20f, 1.00f, 0.008f, 0.000f,  0.15f}, // natural
-            {0.7f, 0.10f, 1.12f, 0.30f, 1.04f, 0.012f, 0.000f,  0.30f}, // vivid
-            {0.8f, 0.35f, 1.00f, 0.10f, 1.00f, 0.000f, 0.000f, -0.15f}, // soft
-            {1.0f, 0.30f, 1.00f, 0.00f, 1.00f, 0.000f, 0.000f,  0.00f}, // de-sharpen only
+            {0.0f, 0.00f, 1.00f, 0.00f, 1.00f, 0.000f,  0.000f,  0.00f, 0.0f}, // off (pass-through)
+            {0.7f, 0.15f, 1.05f, 0.20f, 1.00f, 0.008f,  0.000f,  0.15f, 0.0f}, // natural
+            {0.7f, 0.10f, 1.12f, 0.30f, 1.04f, 0.012f,  0.000f,  0.30f, 0.0f}, // vivid
+            {0.8f, 0.35f, 1.00f, 0.10f, 1.00f, 0.000f,  0.000f, -0.15f, 0.0f}, // soft
+            {1.0f, 0.30f, 1.00f, 0.00f, 1.00f, 0.000f,  0.000f,  0.00f, 0.0f}, // de-sharpen only
+            {1.0f, 0.30f, 1.00f, 0.00f, 1.00f, 0.000f,  0.000f,  0.00f, 0.0f}, // (auto: resolved before use)
+            // signature: the camera's halos taken out, then only texture sharpened again; warm
+            // with a touch of green (orange-green, not orange-magenta); rich but gentle colour;
+            // a light S-curve on top of the local tone that lifts shadows
+            {0.8f, 0.00f, 1.08f, 0.25f, 1.02f, 0.012f, -0.003f,  0.08f, 0.7f},
     };
 
     // how far one adjustment step moves each parameter
@@ -200,9 +210,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uGamma;\n" +
             "uniform float uHiRoll;\n" +
             "uniform float uSkinSky;\n" +
+            "uniform float uSharpen;\n" +
+            ElsSharpen.FUNCTION +
             "void main() {\n" +
             "    vec3 c = texture2D(sTex, vTex).rgb;\n" +
-            "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
+            "    float sd = 0.0;\n" +
+            "    if (uDering > 0.0 || uSoften > 0.0 || uSharpen > 0.0) {\n" +
             "        vec3 l = texture2D(sTex, vTex - vec2(uTexel.x, 0.0)).rgb;\n" +
             "        vec3 r = texture2D(sTex, vTex + vec2(uTexel.x, 0.0)).rgb;\n" +
             "        vec3 up = texture2D(sTex, vTex - vec2(0.0, uTexel.y)).rgb;\n" +
@@ -213,6 +226,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "        vec3 mx = max(max(l, r), max(up, dn));\n" +
             "        c = mix(c, clamp(c, mn, mx), uDering);\n" +
             "        c = mix(c, (l + r + up + dn) * 0.25, uSoften);\n" +
+            "        if (uSharpen > 0.0) {\n" +
+            "            vec3 w = vec3(0.299, 0.587, 0.114);\n" +
+            "            float yl = dot(l, w), yr = dot(r, w), yu = dot(up, w), yd = dot(dn, w);\n" +
+            "            sd = uSharpen * elsSharpen(dot(c, w), (yl + yr + yu + yd) * 0.25,\n" +
+            "                    min(min(yl, yr), min(yu, yd)), max(max(yl, yr), max(yu, yd)));\n" +
+            "        }\n" +
             "    }\n" +
             "    // white balance: warmth moves along blue-amber, tint along green-magenta\n" +
             "    c.r += uWarm;\n" +
@@ -221,6 +240,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    // Phase 9 adaptive brightness: black point and gamma, eased like the eye adapts\n" +
             "    c = pow(clamp((c - uBlack) / (1.0 - uBlack), 0.0, 1.0), vec3(uGamma));\n" +
             ElsSkinSky.SHADER +
+            ElsSharpen.APPLY +
             "    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
             "    float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));\n" +
             "    // vibrance: lift dull colours more than colours that are already strong\n" +
@@ -321,11 +341,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uGamma;\n" +
             "uniform float uHiRoll;\n" +
             "uniform float uSkinSky;\n" +
+            "uniform float uSharpen;\n" +
+            ElsSharpen.FUNCTION +
             LOCAL_TONE_UNIFORMS +
             TNR_UNIFORMS_YCC +
             "void main() {\n" +
             "    float y = texture2D(sTex, vTex).r;\n" +
-            "    if (uDering > 0.0 || uSoften > 0.0) {\n" +
+            "    float sd = 0.0;\n" +
+            "    if (uDering > 0.0 || uSoften > 0.0 || uSharpen > 0.0) {\n" +
             "        float l = texture2D(sTex, vTex - vec2(uTexel.x, 0.0)).r;\n" +
             "        float r = texture2D(sTex, vTex + vec2(uTexel.x, 0.0)).r;\n" +
             "        float up = texture2D(sTex, vTex - vec2(0.0, uTexel.y)).r;\n" +
@@ -334,6 +357,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "        float mx = max(max(l, r), max(up, dn));\n" +
             "        y = mix(y, clamp(y, mn, mx), uDering);\n" +
             "        y = mix(y, (l + r + up + dn) * 0.25, uSoften);\n" +
+            "        if (uSharpen > 0.0)\n" +
+            "            sd = uSharpen * elsSharpen(y, (l + r + up + dn) * 0.25, mn, mx);\n" +
             "    }\n" +
             "    vec2 cc = texture2D(sChroma, vTex).rg - 0.5;\n" +
             "    vec3 c = vec3(y + 1.402 * cc.y, y - 0.344136 * cc.x - 0.714136 * cc.y, y + 1.772 * cc.x);\n" +
@@ -503,7 +528,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private int program = 0;
     private int oesTexture = 0;
     private int aPositionLoc, aTexCoordLoc;
-    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc, uBlackLoc, uGammaLoc, uHiRollLoc;
+    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSharpenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc, uBlackLoc, uGammaLoc, uHiRollLoc;
     private FloatBuffer positionBuffer;
     private FloatBuffer texCoordBuffer;
     private SurfaceTexture surfaceTexture;
@@ -548,7 +573,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile float targetU = Float.NaN, targetV = Float.NaN;
     private int copyPositionLoc, copyTexCoordLoc, copyTexMatrixLoc, copyTexLoc;
     private int anPositionLoc, anTexCoordLoc, anTexMatrixLoc, anTexLoc, anFrameMatrixLoc, anSizeLoc, anTapLoc;
-    private int wpPositionLoc, wpTexCoordLoc, wpTexMatrixLoc, wpTexLoc, wpTexelLoc, wpDeringLoc, wpSoftenLoc, wpSatLoc, wpVibLoc,
+    private int wpPositionLoc, wpTexCoordLoc, wpTexMatrixLoc, wpTexLoc, wpTexelLoc, wpDeringLoc, wpSoftenLoc, wpSharpenLoc, wpSatLoc, wpVibLoc,
             wpContrastLoc, wpWarmLoc, wpTintLoc, wpToneLoc;
     private int[] ringTextures, ringFramebuffers;
     private int[] ringFrame; // frame index stored in each slot, or -1 if free
@@ -630,6 +655,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             return MODE_DESHARPEN;
         else if( "auto".equals(value) )
             return MODE_AUTO;
+        else if( "signature".equals(value) )
+            return MODE_SIGNATURE;
         return MODE_OFF;
     }
 
@@ -641,7 +668,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( mode < 0 || mode >= PRESETS.length )
             mode = MODE_OFF;
         float[] params = PRESETS[mode].clone();
-        if( mode != MODE_OFF && mode != MODE_DESHARPEN ) {
+        if( mode != MODE_OFF && mode != MODE_DESHARPEN && mode != MODE_AUTO ) {
             params[P_WARM] += STEP_WARM * readStep(prefs, PREF_WARMTH);
             params[P_TINT] += STEP_TINT * readStep(prefs, PREF_TINT);
             params[P_SAT] = Math.max(0.0f, params[P_SAT] + STEP_SAT * readStep(prefs, PREF_SATURATION));
@@ -673,6 +700,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 return "De-sharpen only";
             case MODE_AUTO:
                 return "Auto";
+            case MODE_SIGNATURE:
+                return "Signature";
             default:
                 return "Off";
         }
@@ -1245,6 +1274,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         uTexelLoc = GLES20.glGetUniformLocation(program, "uTexel");
         uDeringLoc = GLES20.glGetUniformLocation(program, "uDering");
         uSoftenLoc = GLES20.glGetUniformLocation(program, "uSoften");
+        uSharpenLoc = GLES20.glGetUniformLocation(program, "uSharpen");
         uSatLoc = GLES20.glGetUniformLocation(program, "uSat");
         uVibLoc = GLES20.glGetUniformLocation(program, "uVib");
         uContrastLoc = GLES20.glGetUniformLocation(program, "uContrast");
@@ -1318,6 +1348,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform2f(uTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
             GLES20.glUniform1f(uDeringLoc, lightenFilter() ? 0.0f : params[P_DERING]);
             GLES20.glUniform1f(uSoftenLoc, lightenFilter() ? 0.0f : params[P_SOFTEN]);
+            GLES20.glUniform1f(uSharpenLoc, lightenFilter() ? 0.0f : params[P_SHARPEN]);
             GLES20.glUniform1f(uSatLoc, params[P_SAT]);
             GLES20.glUniform1f(uVibLoc, params[P_VIB]);
             GLES20.glUniform1f(uContrastLoc, params[P_CONTRAST]);
@@ -1476,6 +1507,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         wpTexelLoc = GLES20.glGetUniformLocation(warpProgram, "uTexel");
         wpDeringLoc = GLES20.glGetUniformLocation(warpProgram, "uDering");
         wpSoftenLoc = GLES20.glGetUniformLocation(warpProgram, "uSoften");
+        wpSharpenLoc = GLES20.glGetUniformLocation(warpProgram, "uSharpen");
         wpSatLoc = GLES20.glGetUniformLocation(warpProgram, "uSat");
         wpVibLoc = GLES20.glGetUniformLocation(warpProgram, "uVib");
         wpContrastLoc = GLES20.glGetUniformLocation(warpProgram, "uContrast");
@@ -2049,6 +2081,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform2f(wpTexelLoc, 1.0f / inputWidth, 1.0f / inputHeight);
             GLES20.glUniform1f(wpDeringLoc, lightenFilter() ? 0.0f : params[P_DERING]);
             GLES20.glUniform1f(wpSoftenLoc, lightenFilter() ? 0.0f : params[P_SOFTEN]);
+            GLES20.glUniform1f(wpSharpenLoc, lightenFilter() ? 0.0f : params[P_SHARPEN]);
             GLES20.glUniform1f(wpSatLoc, params[P_SAT]);
             GLES20.glUniform1f(wpVibLoc, params[P_VIB]);
             GLES20.glUniform1f(wpContrastLoc, params[P_CONTRAST]);

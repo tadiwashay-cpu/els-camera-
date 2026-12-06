@@ -1776,9 +1776,10 @@ public class ElsCameraUI {
         // --- colour and detail
         sectionTitle(main_activity.getString(R.string.els_ui_section_colour));
         c = card();
-        final String [] look_values = {"auto", "natural", "vivid", "soft", "desharpen", "off"};
+        final String [] look_values = {"auto", "signature", "natural", "vivid", "soft", "desharpen", "off"};
         String [] look_labels = {
-                main_activity.getString(R.string.els_ui_look_auto), main_activity.getString(R.string.els_ui_look_natural),
+                main_activity.getString(R.string.els_ui_look_auto), main_activity.getString(R.string.els_ui_look_signature),
+                main_activity.getString(R.string.els_ui_look_natural),
                 main_activity.getString(R.string.els_ui_look_vivid), main_activity.getString(R.string.els_ui_look_soft),
                 main_activity.getString(R.string.els_ui_look_desharpen), main_activity.getString(R.string.els_ui_off)};
         String look = sp.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT);

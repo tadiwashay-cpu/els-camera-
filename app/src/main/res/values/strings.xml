@@ -1107,6 +1107,7 @@
     <string-array name="preference_els_mode_entries">
         <item>Auto: de-sharpen only if the camera can\'t switch sharpening off</item>
         <item>Off</item>
+        <item>Signature: warm, bright, crisp texture, smooth skin</item>
         <item>Natural: less harsh, gentle colour</item>
         <item>Vivid: richer colour</item>
         <item>Soft: strongest softening</item>
@@ -1115,6 +1116,7 @@
     <string-array name="preference_els_mode_values">
         <item>auto</item>
         <item>off</item>
+        <item>signature</item>
         <item>natural</item>
         <item>vivid</item>
         <item>soft</item>
@@ -1183,6 +1185,7 @@
     <string-array name="preference_els_mode_short_entries">
         <item>Auto</item>
         <item>Off</item>
+        <item>Signature</item>
         <item>Natural</item>
         <item>Vivid</item>
         <item>Soft</item>
@@ -1250,6 +1253,7 @@
     <string name="els_ui_look">Video look</string>
     <string name="els_ui_look_desc">Applied to recordings (the preview is unchanged)</string>
     <string name="els_ui_look_auto">Auto</string>
+    <string name="els_ui_look_signature">Signature</string>
     <string name="els_ui_look_natural">Natural</string>
     <string name="els_ui_look_vivid">Vivid</string>
     <string name="els_ui_look_soft">Soft</string>
