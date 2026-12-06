@@ -348,7 +348,26 @@ capable but no exposure range goes past 30. Fixes:
 - The frame rate guard's findings (lighter work, capture too slow) are saved when it changes
   level, not only when the recording ends: after a kill, the next recording starts lighter.
 
-Next: another log from the 12C to check these; then the remaining Phase 9 items.
+Third set of logs (Dec 2026, build els.32), 12C and a Redmi Pad 2 (mt6789):
+- The Pad at 1080p: 30 fps, nothing dropped or late, tracking good throughout.
+- The 12C at 1440p: no late frames any more (275 before) and no deaths mid-recording (the
+  earlier runs that ended were low-memory kills in the background, after recording), but the
+  camera itself delivered only 22-27 fps (116 dropped in 26 s) even at guard level 2, with
+  tracking often lost. Capture was already at the recording size, so nothing was left to cut.
+  The Helio G85 is rated for 1080p30 video recording; the encoder is the likely limit.
+Changes:
+- The recording lines and summary now give the encoder wait (how long handing a frame to the
+  encoder takes), and each recording logs what the hardware encoder says it can do at that size
+  (supported, measured rate, performance ratings).
+- After a recording that stayed well below its frame rate at the lightest work, with capture at
+  the recording size, a message suggests a smaller recording size.
+- The video recorder's start error is in the log (the Pad's 3264x1840 failed to start).
+- Preview: by default it now shows only the part that will be recorded (zoomed in by the
+  stabilization crop; focus, lock and overlays follow). Settings > Video > "Show the
+  stabilization margin" brings back the whole view with the gold frame.
+
+Next: a 12C log at 1440p and at 1080p to compare (with the encoder line); then the remaining
+Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

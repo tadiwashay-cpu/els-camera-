@@ -1008,11 +1008,43 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         diagMaxGpuMs = Math.max(diagMaxGpuMs, gpu);
         diagMaxAnalysisMs = Math.max(diagMaxAnalysisMs, analysis);
         diagMaxLoad = Math.max(diagMaxLoad, loadLevel);
+        float swap = diagSwapMaxNs / 1.0e6f;
+        diagSwapMaxNs = 0;
+        diagSwapMaxMs = Math.max(diagSwapMaxMs, swap);
         net.sourceforge.opencamera.ElsDiagnostics.sample(String.format(java.util.Locale.US,
-                "%.1f, %.1f, %d, %d, %.1f, %.1f, %s, %.2f, %d, %d, %d, %.2f, %s",
+                "%.1f, %.1f, %d, %d, %.1f, %.1f, %s, %.2f, %d, %d, %d, %.2f, %s, %.1f",
                 fps, camera_fps, meter.getDroppedFrames(), lateFrames, gpu, analysis,
                 stabilizing ? ElsMotionEstimator.statusName(getTrackingStatus()) : "-",
-                stabilizing ? getCorrectionFraction() : 1.0f, loadLevel, guardLevel, getThermalStatus(), toneGamma, tnrActive ? "yes" : "no"));
+                stabilizing ? getCorrectionFraction() : 1.0f, loadLevel, guardLevel, getThermalStatus(), toneGamma, tnrActive ? "yes" : "no", swap));
+    }
+
+    private long diagSwapMaxNs = 0; // the longest wait for the encoder in this second
+    private float diagSwapMaxMs = 0;
+
+    /** Hands the frame to the video encoder. This waits if the encoder is still busy with
+     *  earlier frames, so how long it takes shows whether the encoder keeps up. */
+    private void swapToEncoder(long presentationNs) {
+        EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationNs);
+        long t0 = System.nanoTime();
+        EGL14.eglSwapBuffers(display, eglSurface);
+        diagSwapMaxNs = Math.max(diagSwapMaxNs, System.nanoTime() - t0);
+    }
+
+    /** True if, even with the lightest work, this recording stayed well below its frame rate,
+     *  and the capture was already no bigger than the recording: the phone can't do ELS at
+     *  this recording size, and a smaller one would be smooth. */
+    public boolean recordingSizeTooBig() {
+        if( diagSamples < 5 || guardLevel < ElsFrameRateGuard.LEVEL_LIGHTEST )
+            return false;
+        if( inputWidth * (long)inputHeight > width * (long)height )
+            return false; // captureTooSlow() handles this
+        double target = 1.0e9 / nominalIntervalNs;
+        return diagFpsSum / diagSamples < 0.85 * target;
+    }
+
+    /** The average output frame rate of this recording so far (0 if not measured). */
+    public float getAverageFps() {
+        return diagSamples == 0 ? 0.0f : (float)(diagFpsSum / diagSamples);
     }
 
     /** The summary of this recording, for the diagnostics log. */
@@ -1021,9 +1053,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             return "ELS recording summary: under a second, no measurements";
         return String.format(java.util.Locale.US,
                 "ELS recording summary: %d s, %dx%d -> %dx%d, out fps avg %.1f min %.1f, camera fps min %.1f, dropped %d, late %d, "
-                        + "GPU ms max %.1f, analysis ms max %.1f, load level max %d, guard level %d, stabilizing %b",
+                        + "GPU ms max %.1f, analysis ms max %.1f, encoder wait ms max %.1f, load level max %d, guard level %d, stabilizing %b",
                 diagSamples, inputWidth, inputHeight, width, height, diagFpsSum / diagSamples, diagMinFps, diagMinCameraFps,
-                meter.getDroppedFrames(), lateFrames, diagMaxGpuMs, diagMaxAnalysisMs, diagMaxLoad, guardLevel, stabilizing);
+                meter.getDroppedFrames(), lateFrames, diagMaxGpuMs, diagMaxAnalysisMs, diagSwapMaxMs, diagMaxLoad, guardLevel, stabilizing);
     }
 
     /** Whether the de-sharpen filter's extra texture reads are skipped to keep up. */
@@ -1381,8 +1413,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glDisableVertexAttribArray(aTexCoordLoc);
 
             checkClock(timestamp);
-            EGLExt.eglPresentationTimeANDROID(display, eglSurface, timestamp + timestampOffset);
-            EGL14.eglSwapBuffers(display, eglSurface);
+            swapToEncoder(timestamp + timestampOffset);
 
             long now = System.nanoTime();
             meter.onFrame(timestamp, now - start);
@@ -2152,8 +2183,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if( wpTexCoord2Loc >= 0 )
                 GLES20.glDisableVertexAttribArray(wpTexCoord2Loc);
 
-            EGLExt.eglPresentationTimeANDROID(display, eglSurface, timestamp + timestampOffset);
-            EGL14.eglSwapBuffers(display, eglSurface);
+            swapToEncoder(timestamp + timestampOffset);
         }
         catch(RuntimeException e) {
             Log.e(TAG, "failed to record frame: " + e);

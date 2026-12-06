@@ -127,10 +127,10 @@
         />
 
     <CheckBoxPreference
-        android:key="preference_els_crop_guide"
+        android:key="preference_els_preview_frame"
         android:title="@string/preference_els_crop_guide"
         android:summary="@string/preference_els_crop_guide_summary"
-        android:defaultValue="true"
+        android:defaultValue="false"
         />
 
     <net.sourceforge.opencamera.ui.ArraySeekBarPreference

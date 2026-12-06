@@ -1482,6 +1482,10 @@ public class CameraController2 extends CameraController {
             renderer.setGuardListener(null);
             if( saveElsGuardFindings(renderer) )
                 showElsToast("ELS will use a lighter capture size so videos keep a smooth frame rate");
+            else if( renderer.recordingSizeTooBig() )
+                showElsToast(String.format(java.util.Locale.US,
+                        "This phone only managed about %.0f fps with ELS at %dx%d. For smooth video, record at a smaller size such as 1920x1080",
+                        renderer.getAverageFps(), renderer.getWidth(), renderer.getHeight()));
             renderer.release();
         }
     }
@@ -1911,7 +1915,7 @@ public class CameraController2 extends CameraController {
             ((Activity)context).runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(context, message, message.length() > 70 ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
                 }
             });
         }

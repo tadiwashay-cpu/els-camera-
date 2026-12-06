@@ -97,7 +97,8 @@ public class DrawPreview {
     private String els_hud_line1;
     private String els_hud_line2;
     private String els_hud_line3; // stabilization tracking
-    private boolean show_els_crop_guide; // stabilization on and its frame wanted on the preview
+    private boolean els_stabilize_on; // ELS stabilization on
+    private boolean show_els_crop_guide; // ... with its frame on the preview, rather than the preview showing only the recorded part
     private boolean els_quality_capture;
     private net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode els_stabilize_mode = net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.get(0);
     private long els_guide_check_time;
@@ -690,8 +691,8 @@ public class DrawPreview {
         show_iso_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowISOPreferenceKey, false);
         show_video_max_amp_pref = sharedPreferences.getBoolean(PreferenceKeys.ShowVideoMaxAmpPreferenceKey, false);
         show_els_hud_pref = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_HUD, true);
-        show_els_crop_guide = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT)
-                && sharedPreferences.getBoolean("preference_els_crop_guide", true);
+        els_stabilize_on = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT);
+        show_els_crop_guide = sharedPreferences.getBoolean(ELS_PREVIEW_FRAME_PREF, false);
         els_quality_capture = net.sourceforge.opencamera.cameracontroller.ElsRenderer.CAPTURE_QUALITY.equals(sharedPreferences.getString(
                 net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_CAPTURE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_CAPTURE_DEFAULT));
         els_stabilize_mode = net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.get(net.sourceforge.opencamera.cameracontroller.ElsStabilizeMode.fromPref(
@@ -1894,42 +1895,28 @@ public class DrawPreview {
         els_hud_warning = false;
     }
 
-    /** ELS: with stabilization on, marks the part of the preview that will be recorded (the
-     *  rest is the margin for corrections). Drawn as corner marks so it doesn't get in the way.
+    /** ELS: whether the preview shows the camera's whole view with a frame around the part that
+     *  will be recorded (true), or only the recorded part (false, the default).
      */
+    public static final String ELS_PREVIEW_FRAME_PREF = "preference_els_preview_frame";
+
     private long els_draw_error_time = 0;
 
+    /** ELS: with stabilization on, either marks the part of the preview that will be recorded
+     *  (the rest is the margin for corrections), or zooms the preview in to show only that part.
+     */
     private void drawElsCropGuide(Canvas canvas) {
         Preview preview = main_activity.getPreview();
-        CameraController camera_controller = preview.getCameraController();
-        if( !show_els_crop_guide || !preview.isVideo() || camera_controller == null )
-            return;
-        // only where ELS stabilization will run (see CameraController2.setupElsRenderer())
-        if( !preview.usingCamera2API() || preview.isVideoHighSpeed() || applicationInterface.getVideoStabilizationPref() )
-            return;
-        double zoom;
-        if( preview.isVideoRecording() ) {
-            // use what is actually happening
-            CameraController.ElsStatus status = camera_controller.getElsStatus();
-            if( status == null || !status.stabilizing )
-                return;
-            drawElsLockReticle(canvas, status);
-            zoom = status.crop_zoom;
-            if( zoom < 1.0 )
-                return;
+        double zoom = elsCropZoom(canvas, preview);
+        if( show_els_crop_guide || zoom <= 1.0 ) {
+            preview.setElsPreviewZoom(1.0f);
         }
         else {
-            // getVideoProfile() does real work, so only check the resolution once a second
-            long now = System.currentTimeMillis();
-            if( now < els_guide_check_time || now > els_guide_check_time + 1000 ) {
-                els_guide_check_time = now;
-                net.sourceforge.opencamera.preview.VideoProfile profile = preview.getVideoProfile();
-                els_guide_size_ok = profile != null && net.sourceforge.opencamera.cameracontroller.ElsRenderer.canStabilizeSize(profile.videoFrameWidth, profile.videoFrameHeight);
-            }
-            if( !els_guide_size_ok )
-                return;
-            zoom = els_quality_capture ? els_stabilize_mode.cropZoom : els_stabilize_mode.cropZoomSameSize;
+            preview.setElsPreviewZoom((float)zoom);
+            return;
         }
+        if( zoom <= 1.0 )
+            return;
         float w = canvas.getWidth(), h = canvas.getHeight();
         float left = (float)(0.5 * w * (1.0 - 1.0 / zoom));
         float top = (float)(0.5 * h * (1.0 - 1.0 / zoom));
@@ -1949,6 +1936,54 @@ public class DrawPreview {
         p.setLetterSpacing(0.0f); // reset
         p.setTypeface(Typeface.DEFAULT); // reset
         p.setStrokeWidth(stroke_width); // reset
+    }
+
+    /** ELS: the stabilization's crop (how far the recorded part is zoomed in from the camera's
+     *  view), or 0 where stabilization won't run. Also draws the lock reticle while recording.
+     */
+    private double elsCropZoom(Canvas canvas, Preview preview) {
+        CameraController camera_controller = preview.getCameraController();
+        if( !els_stabilize_on || !preview.isVideo() || camera_controller == null )
+            return 0.0;
+        // only where ELS stabilization will run (see CameraController2.setupElsRenderer())
+        if( !preview.usingCamera2API() || preview.isVideoHighSpeed() || applicationInterface.getVideoStabilizationPref() )
+            return 0.0;
+        double zoom;
+        if( preview.isVideoRecording() ) {
+            // use what is actually happening
+            CameraController.ElsStatus status = camera_controller.getElsStatus();
+            if( status == null ) {
+                // still starting: keep the preview as it is for a moment, rather than jump out
+                // and back in
+                return preview.getElsPreviewZoom() > 1.0f && preview.getVideoTime(true) < 3000 ? preview.getElsPreviewZoom() : 0.0;
+            }
+            if( !status.stabilizing )
+                return 0.0;
+            drawElsLockReticle(canvas, status);
+            return status.crop_zoom;
+        }
+        else {
+            // getVideoProfile() does real work, so only check the resolution once a second
+            long now = System.currentTimeMillis();
+            if( now < els_guide_check_time || now > els_guide_check_time + 1000 ) {
+                els_guide_check_time = now;
+                net.sourceforge.opencamera.preview.VideoProfile profile = preview.getVideoProfile();
+                els_guide_size_ok = profile != null && net.sourceforge.opencamera.cameracontroller.ElsRenderer.canStabilizeSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            }
+            if( !els_guide_size_ok )
+                return 0.0;
+            zoom = els_quality_capture ? els_stabilize_mode.cropZoom : els_stabilize_mode.cropZoomSameSize;
+        }
+        return zoom;
+    }
+
+    /** ELS: overlays made from the preview's image (zebra stripes, focus peaking) zoomed in as
+     *  the preview is, when it shows only the recorded part.
+     */
+    private void elsZoomImageMatrix(Canvas canvas, Preview preview) {
+        float zoom = preview.getElsPreviewZoom();
+        if( zoom > 1.0f )
+            last_image_matrix.postScale(zoom, zoom, canvas.getWidth() / 2.0f, canvas.getHeight() / 2.0f);
     }
 
     /** ELS lock on a point: a ring where the locked point is on the preview (which shows the
@@ -3228,6 +3263,7 @@ public class DrawPreview {
             Bitmap zebra_stripes_bitmap = preview.getZebraStripesBitmap();
             if( zebra_stripes_bitmap != null ) {
                 setLastImageMatrix(canvas, zebra_stripes_bitmap, 0, false);
+                elsZoomImageMatrix(canvas, preview);
                 p.setAlpha(255);
                 canvas.drawBitmap(zebra_stripes_bitmap, last_image_matrix, p);
             }
@@ -3236,6 +3272,7 @@ public class DrawPreview {
             Bitmap focus_peaking_bitmap = preview.getFocusPeakingBitmap();
             if( focus_peaking_bitmap != null ) {
                 setLastImageMatrix(canvas, focus_peaking_bitmap, 0, false);
+                elsZoomImageMatrix(canvas, preview);
                 p.setAlpha(127);
                 if( focus_peaking_color_pref != Color.WHITE ) {
                     p.setColorFilter(new PorterDuffColorFilter(focus_peaking_color_pref, PorterDuff.Mode.SRC_IN));

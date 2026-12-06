@@ -560,6 +560,9 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         // UI coordinates range from (0, 0) to (width, height).
         camera_to_preview_matrix.postScale(cameraSurface.getView().getWidth() / 2000f, cameraSurface.getView().getHeight() / 2000f);
         camera_to_preview_matrix.postTranslate(cameraSurface.getView().getWidth() / 2f, cameraSurface.getView().getHeight() / 2f);
+        // ELS: the preview zoomed in to the recorded part (see configureTransform())
+        if( els_preview_zoom > 1.0f )
+            camera_to_preview_matrix.postScale(els_preview_zoom, els_preview_zoom, cameraSurface.getView().getWidth() / 2f, cameraSurface.getView().getHeight() / 2f);
     }
 
     private void calculatePreviewToCameraMatrix() {
@@ -1236,7 +1239,34 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         else if( rotation == Surface.ROTATION_180 ) {
             matrix.postRotate(180, centerX, centerY);
         }
+        // ELS: with the frame hidden, the preview shows only the part that will be recorded
+        if( els_preview_zoom > 1.0f )
+            matrix.postScale(els_preview_zoom, els_preview_zoom, centerX, centerY);
         cameraSurface.setTransform(matrix);
+    }
+
+    /** ELS: how far the preview is zoomed in to show only the recorded part (1 = not at all). */
+    private float els_preview_zoom = 1.0f;
+
+    public float getElsPreviewZoom() {
+        return els_preview_zoom;
+    }
+
+    /** ELS: zooms the preview in to show only the part of the camera's view that stabilization
+     *  will record (1 to show all of it). Called from drawing, so the change is posted.
+     */
+    public void setElsPreviewZoom(float zoom) {
+        if( !using_android_l || zoom < 1.0f || Float.isNaN(zoom) )
+            zoom = 1.0f;
+        if( Math.abs(zoom - els_preview_zoom) < 0.002f )
+            return;
+        els_preview_zoom = zoom;
+        cameraSurface.getView().post(new Runnable() {
+            @Override
+            public void run() {
+                configureTransform();
+            }
+        });
     }
 
     public void stopVideo(boolean from_restart) {
@@ -6186,6 +6216,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             net.sourceforge.opencamera.ElsDiagnostics.event("recording requested: " + profile.videoFrameWidth + "x" + profile.videoFrameHeight
                     + " at " + profile.videoFrameRate + " fps (capture " + profile.videoCaptureRate + "), " + (profile.videoBitRate / 1000000.0f) + " Mbps, codec " + profile.videoCodec
                     + ", camera " + camera_controller.getCameraId() + ", api " + (using_android_l ? "camera2" : "old"));
+            net.sourceforge.opencamera.ElsDiagnostics.encoderInfo(profile.videoCodec, profile.videoFrameWidth, profile.videoFrameHeight, profile.videoFrameRate);
             boolean enable_sound = applicationInterface.getShutterSoundPref();
             if( MyDebug.LOG )
                 Log.d(TAG, "enable_sound? " + enable_sound);
@@ -6378,6 +6409,7 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             }
             catch(IOException e) {
                 MyDebug.logStackTrace(TAG, "failed to save video", e);
+                net.sourceforge.opencamera.ElsDiagnostics.error("video recorder failed to start", e);
                 this.video_recorder = local_video_recorder;
                 if( told_app_starting ) {
                     applicationInterface.stoppingVideo();

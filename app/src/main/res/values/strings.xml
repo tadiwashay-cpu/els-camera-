@@ -1179,8 +1179,8 @@
     <string name="els_lock_locked">Locked on point: tap elsewhere to move it, double-tap to release</string>
     <string name="els_lock_released">Lock released</string>
     <string name="els_stabilize_long_press_hint">Long-press the button to choose the mode</string>
-    <string name="preference_els_crop_guide">Show ELS stabilization frame</string>
-    <string name="preference_els_crop_guide_summary">With ELS stabilization on, show on the camera screen the area that will be recorded</string>
+    <string name="preference_els_crop_guide">Show the stabilization margin</string>
+    <string name="preference_els_crop_guide_summary">With ELS stabilization on. On: the camera screen shows the camera\'s whole view, with a frame around the part that will be recorded. Off: it shows only the part that will be recorded</string>
     <!-- short names for toasts, same order as preference_els_mode_values -->
     <string-array name="preference_els_mode_short_entries">
         <item>Auto</item>

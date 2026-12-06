@@ -180,7 +180,7 @@ public class ElsDiagnostics {
             sb.append("  (couldn't read: ").append(e).append(")\n");
         }
         sb.append("\nRecording lines (one a second): time, out fps, camera fps, dropped, late, GPU ms, analysis ms, tracking, ")
-                .append("correction used, load level, guard level, thermal, brightness gamma, noise reduction on, battery C\n\n");
+                .append("correction used, load level, guard level, thermal, brightness gamma, noise reduction on, encoder wait ms, battery C\n\n");
         append(sb.toString());
     }
 
@@ -378,6 +378,89 @@ public class ElsDiagnostics {
         ElsDiagnostics d = instance;
         if( d != null )
             d.append(d.now() + " " + message + "\n");
+    }
+
+    /** What the phone's video encoder says it can do at the recording size (one line), to tell
+     *  whether the encoder or ELS limits the frame rate. videoCodec is a
+     *  MediaRecorder.VideoEncoder value. */
+    public static void encoderInfo(final int videoCodec, final int width, final int height, final double fps) {
+        final ElsDiagnostics d = instance;
+        if( d == null || !d.enabled )
+            return;
+        final String time = d.now();
+        d.handler.post(new Runnable() {
+            @Override
+            public void run() {
+                String line;
+                try {
+                    line = describeEncoder(videoCodec, width, height, fps);
+                }
+                catch(RuntimeException e) {
+                    line = "encoder: couldn't check (" + e + ")";
+                }
+                d.append(time + " " + line + "\n");
+            }
+        });
+    }
+
+    private static String describeEncoder(int videoCodec, int width, int height, double fps) {
+        String mime;
+        switch( videoCodec ) {
+            case android.media.MediaRecorder.VideoEncoder.H264: mime = "video/avc"; break;
+            case android.media.MediaRecorder.VideoEncoder.HEVC: mime = "video/hevc"; break;
+            case android.media.MediaRecorder.VideoEncoder.MPEG_4_SP: mime = "video/mp4v-es"; break;
+            case android.media.MediaRecorder.VideoEncoder.VP8: mime = "video/x-vnd.on2.vp8"; break;
+            case android.media.MediaRecorder.VideoEncoder.H263: mime = "video/3gpp"; break;
+            default: return "encoder: codec " + videoCodec + " not checked";
+        }
+        android.media.MediaCodecInfo found = null;
+        for(android.media.MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if( !info.isEncoder() )
+                continue;
+            if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !info.isHardwareAccelerated() )
+                continue;
+            for(String type : info.getSupportedTypes()) {
+                if( type.equalsIgnoreCase(mime) ) {
+                    found = info;
+                    break;
+                }
+            }
+            if( found != null )
+                break;
+        }
+        if( found == null )
+            return "encoder: no hardware " + mime + " encoder found";
+        android.media.MediaCodecInfo.VideoCapabilities caps = found.getCapabilitiesForType(mime).getVideoCapabilities();
+        StringBuilder sb = new StringBuilder("encoder: ").append(found.getName());
+        if( caps == null )
+            return sb.append(", no video capabilities").toString();
+        sb.append(", ").append(width).append("x").append(height).append(" at ").append(Math.round(fps)).append(" fps ")
+                .append(caps.areSizeAndRateSupported(width, height, fps) ? "supported" : "NOT supported");
+        sb.append(", sizes up to ").append(caps.getSupportedWidths().getUpper()).append("x").append(caps.getSupportedHeights().getUpper());
+        try {
+            android.util.Range<Double> achievable = caps.getAchievableFrameRatesFor(width, height);
+            if( achievable != null )
+                sb.append(String.format(Locale.US, ", measured %.0f-%.0f fps at this size", achievable.getLower(), achievable.getUpper()));
+        }
+        catch(IllegalArgumentException e) {
+            // no measurements for this size
+        }
+        if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ) {
+            List<android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint> points = caps.getSupportedPerformancePoints();
+            if( points != null && !points.isEmpty() ) {
+                android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint want =
+                        new android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, (int)Math.round(fps));
+                boolean covered = false;
+                for(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint point : points) {
+                    if( point.covers(want) ) {
+                        covered = true;
+                        break;
+                    }
+                }
+                sb.append(covered ? ", rated for it" : ", NOT rated for it").append(" (").append(points.size()).append(" ratings)");
+            }
+        }
+        return sb.toString();
     }
 
     /** An error that was caught (the app carries on). */
