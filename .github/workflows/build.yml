@@ -16,6 +16,15 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew && ./gradlew assembleDebug
+      # ELS: the APK's signing key and version, to check that builds can install over each other
+      # (the key's SHA-256 must stay 9E:E5:29:14:...:0E:78, from debug.keystore)
+      - name: Show APK signature and version
+        run: |
+          APK=$(find . -path '*/build/outputs/apk/debug/*.apk' | head -1)
+          SIGNER=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner
+          $SIGNER verify --print-certs "$APK" | grep -i "SHA-256" || true
+          AAPT=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)aapt
+          $AAPT dump badging "$APK" | head -1 || true
       - uses: actions/upload-artifact@v4
         with:
           name: els-camera-apk

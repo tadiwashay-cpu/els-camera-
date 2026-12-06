@@ -10,12 +10,36 @@ android {
         targetSdkVersion 36
         //compileSdkVersion 31 // needed to support appcompat:1.4.0 (which we need for emoji policy support, and not yet ready to target SDK 30)
 
+        // ELS: each GitHub build gets a higher version number, so a new build always installs
+        // over the last one (keeping its settings and diagnostics), and the log shows which
+        // build it came from
+        def run = System.getenv("GITHUB_RUN_NUMBER")
+        if( run != null && run.isInteger() ) {
+            versionCode 100000 + run.toInteger()
+            versionName "1.56.2-els." + run
+        }
+
         testApplicationId "com.els.camera.test"
         //testInstrumentationRunner "android.test.InstrumentationTestRunner"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // ELS: always sign with the key in the repository (debug.keystore), wherever the build runs:
+    // an APK signed with another key can't install over the app, which then has to be deleted
+    // first, losing its settings and diagnostics
+    signingConfigs {
+        debug {
+            storeFile rootProject.file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.txt'
