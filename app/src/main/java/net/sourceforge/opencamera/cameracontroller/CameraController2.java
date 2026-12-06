@@ -1479,22 +1479,32 @@ public class CameraController2 extends CameraController {
         }
         stopElsThermalListener();
         if( renderer != null ) {
-            if( renderer.neededLighter() ) {
-                // start later recordings at this capture size (or bigger) with the lighter work
-                long pixels = renderer.getInputWidth() * (long)renderer.getInputHeight();
-                SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
-                if( pixels < sp.getLong(ELS_LIGHTER_PREF, Long.MAX_VALUE) )
-                    sp.edit().putLong(ELS_LIGHTER_PREF, pixels).apply();
-            }
-            if( renderer.captureTooSlow() ) {
-                // this phone couldn't keep up with the bigger capture: use a smaller one from now on
-                long pixels = renderer.getInputWidth() * (long)renderer.getInputHeight();
-                Log.d(TAG, "ELS capture " + renderer.getInputWidth() + "x" + renderer.getInputHeight() + " too slow for this phone");
-                PreferenceManager.getDefaultSharedPreferences(context).edit().putLong(ELS_SLOW_CAPTURE_PREF, pixels).apply();
+            renderer.setGuardListener(null);
+            if( saveElsGuardFindings(renderer) )
                 showElsToast("ELS will use a lighter capture size so videos keep a smooth frame rate");
-            }
             renderer.release();
         }
+    }
+
+    /** ELS: saves what the frame rate guard found, for later recordings. Called when it changes
+     *  level (so it is kept even if the app is killed mid-recording) and at the end. Returns true
+     *  if this recording's capture size was too slow. Any thread.
+     */
+    private boolean saveElsGuardFindings(ElsRenderer renderer) {
+        long pixels = renderer.getInputWidth() * (long)renderer.getInputHeight();
+        SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
+        if( renderer.neededLighter() && pixels < sp.getLong(ELS_LIGHTER_PREF, Long.MAX_VALUE) ) {
+            // start later recordings at this capture size (or bigger) with the lighter work
+            sp.edit().putLong(ELS_LIGHTER_PREF, pixels).apply();
+        }
+        if( renderer.captureTooSlow() ) {
+            // this phone couldn't keep up with the bigger capture: use a smaller one from now on
+            Log.d(TAG, "ELS capture " + renderer.getInputWidth() + "x" + renderer.getInputHeight() + " too slow for this phone");
+            if( pixels < sp.getLong(ELS_SLOW_CAPTURE_PREF, Long.MAX_VALUE) )
+                sp.edit().putLong(ELS_SLOW_CAPTURE_PREF, pixels).apply();
+            return true;
+        }
+        return false;
     }
 
     /** ELS: passes the phone's thermal status to the renderer, which cuts back the analysis
@@ -1680,6 +1690,13 @@ public class CameraController2 extends CameraController {
                         + (renderer.getFrameMemoryUsed() >> 20) + " MB of " + (renderer.getFrameMemoryWanted() >> 20) + " MB wanted)" : "")
                 + ", OIS " + (stabilizing && supports_optical_stabilization ? "on" : supports_optical_stabilization ? "camera default" : "none")
                 + ", camera EIS " + camera_settings.video_stabilization + ", noise reduction " + (stabilizing && want_noise_reduction));
+        final ElsRenderer guarded = renderer;
+        renderer.setGuardListener(new Runnable() {
+            @Override
+            public void run() {
+                saveElsGuardFindings(guarded);
+            }
+        });
         if( stabilizing ) {
             startElsThermalListener(renderer);
             // for Settings > Video > ELS memory, and the low memory warning

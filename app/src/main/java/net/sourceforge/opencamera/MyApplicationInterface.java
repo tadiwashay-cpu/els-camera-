@@ -2427,6 +2427,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     @Override
     public void startedVideo() {
         ElsDiagnostics.event("recording started");
+        ElsDiagnostics.setRecording(true);
         if( MyDebug.LOG )
             Log.d(TAG, "startedVideo()");
         if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.N ) {
@@ -2474,6 +2475,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
     @Override
     public void stoppedVideo(final VideoMethod video_method, final Uri uri, final String filename) {
         ElsDiagnostics.event("recording stopped");
+        ElsDiagnostics.setRecording(false);
         if( MyDebug.LOG ) {
             Log.d(TAG, "stoppedVideo");
             Log.d(TAG, "video_method " + video_method);

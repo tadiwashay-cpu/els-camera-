@@ -1408,8 +1408,17 @@ public class ElsCameraUI {
         if( preview.fpsIsHighSpeed("60") )
             return; // 60 fps only as high speed video: not for normal recording
         String current = preview.getVideoQualityHander().getCurrentVideoQuality();
-        if( current == null || !preview.getSupportedVideoQuality("60").contains(current) )
+        if( current == null || !preview.getSupportedVideoQuality("60").contains(current) || !cameraRuns60(preview) ) {
+            if( "60".equals(fps_pref) && current != null && preview.getCameraController() != null && !cameraRuns60(preview) ) {
+                // set here before, but the camera can't actually run at 60 (e.g. the Redmi 12C lists
+                // 1440p at 60 fps but its exposure never goes past 30): back to the normal rate
+                net.sourceforge.opencamera.ElsDiagnostics.event("60 fps isn't possible on this camera, back to the normal frame rate");
+                prefs().edit().putString(PreferenceKeys.getVideoFPSPreferenceKey(preview.getCameraId(),
+                        main_activity.getApplicationInterface().getCameraIdSPhysicalPref()), "default").apply();
+                main_activity.updateForSettings(true, "", false, false);
+            }
             return;
+        }
         final boolean sixty = "60".equals(fps_pref);
         menu_panel.addView(pillChooser(new String[]{"30 FPS", "60 FPS"}, sixty ? 1 : 0, new Pick() {
             @Override
@@ -1428,6 +1437,22 @@ public class ElsCameraUI {
                 }, 600);
             }
         }), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** Whether the camera's exposure can run at 60 fps (a normal, not high speed, frame rate
+     *  range reaching 60). Some phones list sizes as 60 fps capable without one. */
+    private static boolean cameraRuns60(Preview preview) {
+        net.sourceforge.opencamera.cameracontroller.CameraController controller = preview.getCameraController();
+        if( controller == null )
+            return false;
+        List<int []> ranges = controller.getSupportedPreviewFpsRange();
+        if( ranges == null )
+            return false;
+        for(int [] r : ranges) {
+            if( r != null && r.length >= 2 && r[1] >= 59000 )
+                return true;
+        }
+        return false;
     }
 
     private void addVideoResolutions(final Preview preview) {

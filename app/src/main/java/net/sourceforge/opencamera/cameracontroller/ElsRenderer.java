@@ -973,6 +973,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             Log.d(TAG, "frame rate guard: level " + guardLevel + " -> " + level + " (camera frames " + cameraFrames + ", processed " + processedFrames + ")");
             net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + guardLevel + " -> " + level);
             guardLevel = level;
+            Runnable listener = guardListener;
+            if( listener != null )
+                listener.run();
         }
         diagnostics(now);
     }
@@ -1039,6 +1042,14 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             }
         });
         guardLevel = Math.max(guardLevel, ElsFrameRateGuard.LEVEL_LIGHTER);
+    }
+
+    private volatile Runnable guardListener;
+
+    /** Called (on the GL thread) when the frame rate guard changes level, so what it found can be
+     *  saved at once: if the app is then killed, later recordings still start lighter. */
+    public void setGuardListener(Runnable listener) {
+        guardListener = listener;
     }
 
     /** The frame rate the camera is fixed at, or 0 if it may vary. Call before recording starts. */

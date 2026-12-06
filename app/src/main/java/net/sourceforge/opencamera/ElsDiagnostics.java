@@ -1,6 +1,7 @@
 package net.sourceforge.opencamera;
 
 import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -16,6 +17,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +25,7 @@ import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -35,7 +38,11 @@ import java.util.Map;
  *    sizes, frame rate and bitrate in use, errors;
  *  - while recording, one line a second: frame rates from the camera and out of ELS, dropped
  *    frames, GPU and analysis time, tracking, the load and frame rate guard levels, temperature;
- *  - crashes, with their stack trace (written before the app closes).
+ *  - crashes, with their stack trace (written before the app closes);
+ *  - why earlier runs ended, as Android records it (Android 11+): a crash in native code, the
+ *    app freezing (ANR), low memory, the phone's task killer... with what can be read of the
+ *    native crash or the frozen main thread. Native crashes and kills can't be caught in Java,
+ *    so without this a run that ends during a recording leaves no trace.
  *  Writing happens on its own thread, apart from a crash. The last KEEP_FILES runs are kept.
  *  Any thread.
  */
@@ -46,6 +53,9 @@ public class ElsDiagnostics {
     private static final String DIR = "els_diagnostics";
     private static final int KEEP_FILES = 10;
     private static final long MAX_FILE_BYTES = 4L * 1024L * 1024L;
+    private static final String LAST_EXIT_PREF = "els_diag_last_exit_time";
+    private static final String RECORDING_PREF = "els_diag_recording";
+    private static final long EXIT_HISTORY_MS = 3L * 24L * 3600L * 1000L; // report up to 3 days back
 
     private static ElsDiagnostics instance;
 
@@ -103,6 +113,17 @@ public class ElsDiagnostics {
             }
         });
         d.writeHeader();
+        d.handler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    d.reportPreviousExits();
+                }
+                catch(Throwable e) {
+                    Log.e(TAG, "failed to read previous exits: " + e);
+                }
+            }
+        });
         final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             @Override
@@ -213,7 +234,144 @@ public class ElsDiagnostics {
         }
     }
 
+    // ---------------------------------------------------------------- how earlier runs ended
+
+    /** Writer thread. */
+    private void reportPreviousExits() {
+        StringBuilder sb = new StringBuilder();
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(app);
+        if( prefs.getBoolean(RECORDING_PREF, false) ) {
+            sb.append("Previous run: the app closed while recording (see below for why, if Android recorded it)\n");
+            prefs.edit().putBoolean(RECORDING_PREF, false).apply();
+        }
+        if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ) {
+            ActivityManager am = (ActivityManager)app.getSystemService(Context.ACTIVITY_SERVICE);
+            List<ApplicationExitInfo> exits = am != null ? am.getHistoricalProcessExitReasons(app.getPackageName(), 0, 0) : null;
+            if( exits != null && !exits.isEmpty() ) {
+                long last = prefs.getLong(LAST_EXIT_PREF, 0);
+                long oldest = System.currentTimeMillis() - EXIT_HISTORY_MS;
+                long newest = last;
+                SimpleDateFormat when = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
+                // newest first: report oldest first
+                for(int i = exits.size() - 1; i >= 0; i--) {
+                    ApplicationExitInfo e = exits.get(i);
+                    long t = e.getTimestamp();
+                    if( t <= last || t < oldest )
+                        continue;
+                    newest = Math.max(newest, t);
+                    sb.append("Earlier run ended ").append(when.format(new Date(t))).append(": ").append(exitReason(e.getReason()));
+                    sb.append(", status ").append(e.getStatus());
+                    if( e.getDescription() != null )
+                        sb.append(", \"").append(e.getDescription()).append('"');
+                    sb.append(String.format(Locale.US, ", memory %d MB, %s\n", e.getPss() / 1024,
+                            e.getImportance() <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ? "on screen" : "in the background"));
+                    if( e.getReason() == ApplicationExitInfo.REASON_ANR || e.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE )
+                        appendTrace(sb, e);
+                }
+                if( newest != last )
+                    prefs.edit().putLong(LAST_EXIT_PREF, newest).apply();
+            }
+        }
+        if( sb.length() > 0 )
+            append(sb.append("\n").toString());
+    }
+
+    private static String exitReason(int reason) {
+        switch( reason ) {
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "the app closed itself";
+            case ApplicationExitInfo.REASON_SIGNALED: return "killed by a signal";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "LOW MEMORY (Android closed it to free memory)";
+            case ApplicationExitInfo.REASON_CRASH: return "CRASH (Java)";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "CRASH in native code (graphics driver, camera or video encoder)";
+            case ApplicationExitInfo.REASON_ANR: return "FROZE (app not responding)";
+            case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: return "failed to start";
+            case ApplicationExitInfo.REASON_PERMISSION_CHANGE: return "a permission was changed";
+            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: return "using too much CPU or battery";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "closed by the user (e.g. swiped away or force stopped)";
+            case ApplicationExitInfo.REASON_USER_STOPPED: return "stopped by the user";
+            case ApplicationExitInfo.REASON_DEPENDENCY_DIED: return "something it depends on died";
+            case ApplicationExitInfo.REASON_OTHER: return "closed by the system (often the phone's task or battery manager)";
+            default: return "reason " + reason;
+        }
+    }
+
+    /** For a freeze: the main thread's stack. For a native crash: the readable parts of the
+     *  crash report (which libraries and functions), as it is stored in a binary format. */
+    private static void appendTrace(StringBuilder sb, ApplicationExitInfo e) {
+        byte [] bytes;
+        try( InputStream in = e.getTraceInputStream() ) {
+            if( in == null )
+                return;
+            bytes = new byte[256 * 1024];
+            int n = 0;
+            while( n < bytes.length ) {
+                int r = in.read(bytes, n, bytes.length - n);
+                if( r < 0 )
+                    break;
+                n += r;
+            }
+            bytes = Arrays.copyOf(bytes, n);
+        }
+        catch(IOException | RuntimeException ex) {
+            sb.append("  (couldn't read the report: ").append(ex).append(")\n");
+            return;
+        }
+        if( e.getReason() == ApplicationExitInfo.REASON_ANR ) {
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            int start = text.indexOf("\n\"main\"");
+            if( start < 0 )
+                start = 0;
+            String [] lines = text.substring(start).split("\n");
+            sb.append("  main thread:\n");
+            for(int i = 0, shown = 0; i < lines.length && shown < 40; i++) {
+                if( lines[i].trim().isEmpty() ) {
+                    if( shown > 0 )
+                        break; // end of the main thread's section
+                    continue;
+                }
+                sb.append("    ").append(lines[i].trim()).append("\n");
+                shown++;
+            }
+        }
+        else {
+            // runs of readable text in the report: the signal, and the libraries and functions
+            // on the crashing thread
+            sb.append("  crash report (readable parts):\n");
+            StringBuilder run = new StringBuilder();
+            int shown = 0;
+            for(int i = 0; i <= bytes.length && shown < 60; i++) {
+                int b = i < bytes.length ? bytes[i] & 0xff : 0;
+                if( b >= 0x20 && b < 0x7f ) {
+                    run.append((char)b);
+                    continue;
+                }
+                if( run.length() >= 6 ) {
+                    String s = run.toString();
+                    String lower = s.toLowerCase(Locale.US);
+                    if( lower.contains(".so") || lower.contains("sig") || lower.contains("abort") || lower.contains("fault")
+                            || lower.contains("opencamera") || lower.contains("cause") ) {
+                        sb.append("    ").append(s).append("\n");
+                        shown++;
+                    }
+                }
+                run.setLength(0);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- recording from the app
+
+    /** Marks a recording as running, so if the app is killed during it the next run says so. */
+    public static void setRecording(boolean recording) {
+        ElsDiagnostics d = instance;
+        if( d == null )
+            return;
+        try {
+            PreferenceManager.getDefaultSharedPreferences(d.app).edit().putBoolean(RECORDING_PREF, recording).apply();
+        }
+        catch(RuntimeException ignored) {
+        }
+    }
 
     /** Something that happened, e.g. "switch to video". */
     public static void event(String message) {

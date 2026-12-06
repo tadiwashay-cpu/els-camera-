@@ -336,6 +336,18 @@ look picker; the warmth/tint/saturation/tone adjustments apply on top. Values to
 the 12C from test clips. Tip: Settings > Processing > Edge mode Off (if the camera honours it)
 leaves the sharpening to ELS.
 
+Second set of 12C logs (Dec 2026): two 1440p recordings ended 5-10 s in with no Java crash and
+no pause (the process was killed or crashed in native code); GPU 120-180 ms and analysis
+80-170 ms a frame, battery at 40 C (hot phone). One was "60 fps": the 12C lists 1440p as 60 fps
+capable but no exposure range goes past 30. Fixes:
+- The 30/60 FPS pill only shows when an exposure (AE) range reaches 60; a saved 60 the camera
+  can't run is put back to the normal rate.
+- The diagnostics log now says how earlier runs ended (Android 11+ exit reasons: native crash,
+  freeze, low memory, task killer...) with the readable part of a native crash report or the
+  frozen main thread, and if a run ended while recording.
+- The frame rate guard's findings (lighter work, capture too slow) are saved when it changes
+  level, not only when the recording ends: after a kill, the next recording starts lighter.
+
 Next: another log from the 12C to check these; then the remaining Phase 9 items.
 
 ## Phase 9 plan: light and colour engine (last phase)
