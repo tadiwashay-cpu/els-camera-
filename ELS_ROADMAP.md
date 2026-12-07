@@ -213,6 +213,12 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   (for example local tone mapping, highlight roll-off, adaptation to brightness changes) and
   add a version of it to the ELS pipeline. Research done (Dec 2026, iPhone pipeline vs Redmi
   12C); the plan is Phase 9 below.
+- Tester crash reports (asked Dec 2026, on hold until the user says go): a separate tester
+  APK with internet permission (the public build stays offline); testers opt in on first
+  launch; after a run that ended badly (crash, freeze, low-memory kill while recording) the
+  diagnostics log is sent on the next launch, plus a "Send this log" button. No videos,
+  location or accounts; a random tester ID. Destination: Sentry (open-source SDK, groups and
+  counts problems) or a Google Form into a Sheet. Needs the user's Sentry DSN.
 - Simplify the UI: hide options that ELS doesn't need. (The new look is done, see below;
   trimming the settings list is still to do.)
 
