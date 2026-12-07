@@ -7,6 +7,10 @@ package net.sourceforge.opencamera.cameracontroller;
  *  - a gamma: brings a dark frame's middle grey part way up towards normal brightness (and an
  *    overly bright one slightly down). Only part way, so night still looks like night, and the
  *    lift is limited when the frame is very dark, where lifting would mostly show noise.
+ *  - Phase 10, a white point for dark scenes: when nothing in the frame is near white (a dim
+ *    room at night), the picture is stretched so its brightest part (top 0.5%) comes up to
+ *    WHITE_TARGET, at most (1 + MAX_LIFT) times. Done before the gamma, which is then chosen
+ *    for the stretched middle.
  *  The values in use ease towards the targets over time: quickly when the scene gets brighter
  *  (so highlights don't stay blown out) and slowly when it gets darker, like the eye.
  *
@@ -24,6 +28,10 @@ public class ElsToneAdapter {
     static final float VERY_DARK = 0.03f, DARK = 0.10f;
     static final float MAX_GAMMA = 1.08f; // the most a bright frame is darkened
     static final float MAX_BLACK = 0.06f;
+    /** Phase 10: stretch a frame whose brightest 0.5% is below this up to it... */
+    static final float WHITE_TARGET = 0.85f;
+    /** ... by at most 1 + this (a gain on the gamma-encoded values). */
+    static final float MAX_LIFT = 1.0f;
     /** Seconds to settle: towards a darker picture (the scene got brighter), and towards a
      *  brighter picture (the scene got darker). */
     static final float TAU_DARKEN = 0.3f;
@@ -34,10 +42,12 @@ public class ElsToneAdapter {
 
     private volatile float targetBlack = 0.0f;
     private volatile float targetGamma = 1.0f;
+    private volatile float targetLift = 0.0f;
     private volatile boolean hasTarget = false;
 
     private float black = 0.0f;
     private float gamma = 1.0f;
+    private float lift = 0.0f;
     private long lastTimestampNs = 0;
     private boolean started = false;
 
@@ -60,9 +70,11 @@ public class ElsToneAdapter {
             return;
         float p01 = percentile(count, 0.01f);
         float p50 = percentile(count, 0.50f);
-        float[] t = targetsFor(p01, p50);
+        float p995 = percentile(count, 0.995f);
+        float[] t = targetsFor(p01, p50, p995);
         targetBlack = t[0];
         targetGamma = t[1];
+        targetLift = t[2];
         hasTarget = true;
     }
 
@@ -77,30 +89,35 @@ public class ElsToneAdapter {
         return 1.0f;
     }
 
-    /** The black point and gamma for a frame whose darkest 1% is at or below p01 and whose middle
-     *  is p50 (both 0-1). Returns {black, gamma}. */
-    static float[] targetsFor(float p01, float p50) {
+    /** The black point, gamma and lift for a frame whose darkest 1% is at or below p01, whose
+     *  middle is p50 and whose brightest 0.5% is at or above p995 (all 0-1). Returns
+     *  {black, gamma, lift}. */
+    static float[] targetsFor(float p01, float p50, float p995) {
         float black = Math.max(0.0f, Math.min(MAX_BLACK, p01 - 0.02f));
-        // the middle after the black point is stretched away
-        float median = (p50 - black) / (1.0f - black);
+        // the white point: only when nothing is near white
+        float white = Math.max(0.001f, (p995 - black) / (1.0f - black));
+        float lift = Math.max(0.0f, Math.min(MAX_LIFT, WHITE_TARGET / white - 1.0f));
+        // the middle after the black point is stretched away, and the lift
+        float median = (p50 - black) / (1.0f - black) * (1.0f + lift);
         median = Math.max(0.005f, Math.min(0.995f, median));
         float full = (float)(Math.log(TARGET_MEDIAN) / Math.log(median));
         float gamma = 1.0f + STRENGTH * (full - 1.0f);
         float t = Math.max(0.0f, Math.min(1.0f, (median - VERY_DARK) / (DARK - VERY_DARK)));
         float min_gamma = MIN_GAMMA_VERY_DARK + (MIN_GAMMA - MIN_GAMMA_VERY_DARK) * t;
         gamma = Math.max(min_gamma, Math.min(MAX_GAMMA, gamma));
-        return new float[]{black, gamma};
+        return new float[]{black, gamma, lift};
     }
 
     /** Eases the values in use towards the targets, for a frame at timestampNs. GL thread. */
     public void update(long timestampNs) {
         if( !hasTarget )
             return;
-        float tb = targetBlack, tg = targetGamma;
+        float tb = targetBlack, tg = targetGamma, tl = targetLift;
         if( !started ) {
             // start where the first frame wants to be, rather than fading in
             black = tb;
             gamma = tg;
+            lift = tl;
             started = true;
             lastTimestampNs = timestampNs;
             return;
@@ -115,6 +132,9 @@ public class ElsToneAdapter {
         float tau_b = tb > black ? TAU_DARKEN : TAU_BRIGHTEN;
         gamma += (tg - gamma) * (1.0f - (float)Math.exp(-dt / tau_g));
         black += (tb - black) * (1.0f - (float)Math.exp(-dt / tau_b));
+        // more lift brightens
+        float tau_l = tl < lift ? TAU_DARKEN : TAU_BRIGHTEN;
+        lift += (tl - lift) * (1.0f - (float)Math.exp(-dt / tau_l));
     }
 
     /** The black point in use (0 is none). */
@@ -127,11 +147,26 @@ public class ElsToneAdapter {
         return started ? gamma : 1.0f;
     }
 
+    /** Phase 10: the white point lift in use (0 is none; the picture is multiplied by 1 + this
+     *  after the black point). */
+    public float getLift() {
+        return started ? lift : 0.0f;
+    }
+
+    /** What the values in use do to a grey level v (0-1), as the shader; for the tests. */
+    public float output(float v) {
+        float b = getBlack();
+        float c = Math.max(0.0f, Math.min(1.0f, (v - b) / (1.0f - b) * (1.0f + getLift())));
+        return (float)Math.pow(c, getGamma());
+    }
+
     public void reset() {
         hasTarget = false;
         started = false;
         black = 0.0f;
         gamma = 1.0f;
+        lift = 0.0f;
+        targetLift = 0.0f;
         targetBlack = 0.0f;
         targetGamma = 1.0f;
     }

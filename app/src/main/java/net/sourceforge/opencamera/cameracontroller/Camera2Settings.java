@@ -62,8 +62,8 @@ public class Camera2Settings {
     Rect scalar_crop_region; // zoom for older Android versions; no need for has_scalar_crop_region, as we can set to null instead
     boolean has_ae_exposure_compensation;
     int ae_exposure_compensation;
-    /** ELS highlight protection: compensation steps (0 or less) used while the user's own
-     *  compensation is 0. */
+    /** ELS exposure lean: compensation steps added to the user's own (negative: darker, to keep
+     *  highlights; positive: the night lift). */
     int els_exposure_lean;
     boolean has_af_mode;
     int af_mode = CaptureRequest.CONTROL_AF_MODE_AUTO;
@@ -606,7 +606,7 @@ public class Camera2Settings {
             // don't set for extensions
             return false;
         }
-        int value = ae_exposure_compensation == 0 ? els_exposure_lean : ae_exposure_compensation;
+        int value = ae_exposure_compensation + els_exposure_lean;
         if( builder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) == null || value != builder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) ) {
             if( MyDebug.LOG )
                 Log.d(TAG, "change exposure to " + value);

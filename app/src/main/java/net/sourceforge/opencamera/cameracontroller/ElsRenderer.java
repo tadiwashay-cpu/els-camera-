@@ -238,6 +238,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uTone;\n" +
             "uniform float uBlack;\n" +
             "uniform float uGamma;\n" +
+            "uniform float uLift;\n" +
             "uniform float uHiRoll;\n" +
             "uniform float uSkinSky;\n" +
             "uniform float uSharpen;\n" +
@@ -268,7 +269,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "    c.b -= uWarm;\n" +
             "    c.g -= uTint;\n" +
             "    // Phase 9 adaptive brightness: black point and gamma, eased like the eye adapts\n" +
-            "    c = pow(clamp((c - uBlack) / (1.0 - uBlack), 0.0, 1.0), vec3(uGamma));\n" +
+            "    c = pow(clamp((c - uBlack) / (1.0 - uBlack) * (1.0 + uLift), 0.0, 1.0), vec3(uGamma));\n" +
             ElsSkinSky.SHADER +
             ElsSharpen.APPLY +
             "    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));\n" +
@@ -369,6 +370,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             "uniform float uTone;\n" +
             "uniform float uBlack;\n" +
             "uniform float uGamma;\n" +
+            "uniform float uLift;\n" +
             "uniform float uHiRoll;\n" +
             "uniform float uSkinSky;\n" +
             "uniform float uSharpen;\n" +
@@ -543,7 +545,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile boolean adaptiveLight = false;
     private volatile boolean highlightRollOff = false;
     private volatile float toneGamma = 1.0f;
-    private int wpBlackLoc, wpGammaLoc, wpHiRollLoc;
+    private volatile float toneLift = 0.0f;
+    private int wpBlackLoc, wpGammaLoc, wpLiftLoc, wpHiRollLoc;
     private final ElsLocalTone localTone = new ElsLocalTone();
     private volatile boolean localToneOn = false;
     private int gridTexture = 0;
@@ -561,7 +564,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private int program = 0;
     private int oesTexture = 0;
     private int aPositionLoc, aTexCoordLoc;
-    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSharpenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc, uBlackLoc, uGammaLoc, uHiRollLoc;
+    private int uTexMatrixLoc, uTexLoc, uTexelLoc, uDeringLoc, uSoftenLoc, uSharpenLoc, uSatLoc, uVibLoc, uContrastLoc, uWarmLoc, uTintLoc, uToneLoc, uBlackLoc, uGammaLoc, uLiftLoc, uHiRollLoc;
     private FloatBuffer positionBuffer;
     private FloatBuffer texCoordBuffer;
     private SurfaceTexture surfaceTexture;
@@ -1422,6 +1425,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         uToneLoc = GLES20.glGetUniformLocation(program, "uTone");
         uBlackLoc = GLES20.glGetUniformLocation(program, "uBlack");
         uGammaLoc = GLES20.glGetUniformLocation(program, "uGamma");
+        uLiftLoc = GLES20.glGetUniformLocation(program, "uLift");
         uHiRollLoc = GLES20.glGetUniformLocation(program, "uHiRoll");
         uSkinSkyLoc = GLES20.glGetUniformLocation(program, "uSkinSky");
 
@@ -1497,6 +1501,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             // no stabilization, so no grey copy to measure: brightness as the camera gave it
             GLES20.glUniform1f(uBlackLoc, 0.0f);
             GLES20.glUniform1f(uGammaLoc, 1.0f);
+            GLES20.glUniform1f(uLiftLoc, 0.0f);
             GLES20.glUniform1f(uHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
             GLES20.glUniform1f(uSkinSkyLoc, skinSky ? 1.0f : 0.0f);
 
@@ -1654,6 +1659,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         wpToneLoc = GLES20.glGetUniformLocation(warpProgram, "uTone");
         wpBlackLoc = GLES20.glGetUniformLocation(warpProgram, "uBlack");
         wpGammaLoc = GLES20.glGetUniformLocation(warpProgram, "uGamma");
+        wpLiftLoc = GLES20.glGetUniformLocation(warpProgram, "uLift");
         wpHiRollLoc = GLES20.glGetUniformLocation(warpProgram, "uHiRoll");
         wpSkinSkyLoc = GLES20.glGetUniformLocation(warpProgram, "uSkinSky");
         wpGridLoc = GLES20.glGetUniformLocation(warpProgram, "sGrid");
@@ -1849,6 +1855,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         GLES20.glUniform1f(wpTnrLoc, 1.0f);
         GLES20.glUniform1f(wpLocalLoc, 1.0f);
         GLES20.glUniform1f(wpGammaLoc, 1.0f);
+        GLES20.glUniform1f(wpLiftLoc, 0.0f);
         drawQuad(wpPositionLoc, wpTexCoordLoc);
         GLES20.glUseProgram(0);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
@@ -2148,8 +2155,8 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                     // what the lean sees, so a log shows why it did or didn't change
                     lastLightLog = now;
                     net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
-                            "light: middle %.2f (as without the lean), clipped %.1f%%, lean %d/3",
-                            highlightLean.getLastMedian(), 100.0 * highlightLean.getLastClipped(), lean));
+                            "light: middle %.2f (as without the lean), clipped %.1f%%, lean %d/3, white point lift %.2f",
+                            highlightLean.getLastMedian(), 100.0 * highlightLean.getLastClipped(), lean, toneLift));
                 }
                 if( lean != exposureLean ) {
                     net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
@@ -2335,15 +2342,18 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             GLES20.glUniform1f(wpWarmLoc, params[P_WARM]);
             GLES20.glUniform1f(wpTintLoc, params[P_TINT]);
             GLES20.glUniform1f(wpToneLoc, params[P_TONE]);
-            float black = 0.0f, gamma = 1.0f;
+            float black = 0.0f, gamma = 1.0f, lift = 0.0f;
             if( adaptiveLight ) {
                 tone.update(timestamp);
                 black = tone.getBlack();
                 gamma = tone.getGamma();
+                lift = tone.getLift();
                 toneGamma = gamma;
+                toneLift = lift;
             }
             GLES20.glUniform1f(wpBlackLoc, black);
             GLES20.glUniform1f(wpGammaLoc, gamma);
+            GLES20.glUniform1f(wpLiftLoc, lift);
             GLES20.glUniform1f(wpHiRollLoc, highlightRollOff ? 1.0f : 0.0f);
             GLES20.glUniform1f(wpSkinSkyLoc, skinSky ? 1.0f : 0.0f);
             byte[] grid = localToneOn ? localTone.getGrid() : null;

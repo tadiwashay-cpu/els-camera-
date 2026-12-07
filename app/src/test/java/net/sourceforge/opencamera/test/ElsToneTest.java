@@ -38,10 +38,10 @@ public class ElsToneTest {
         tone.measure(frame(0, 80), W, H); // a night scene: middle about 0.16
         tone.update(0);
         float g = tone.getGamma();
-        assertTrue("dark scene should be brightened, gamma " + g, g < 0.7f);
-        assertTrue("but not past the limit, gamma " + g, g >= 0.55f - 1e-4f);
-        // middle grey after the curve: clearly brighter, but still a little darker than a day scene
-        double mid = Math.pow(0.16, g);
+        assertTrue("not past the limit, gamma " + g, g >= 0.55f - 1e-4f);
+        // middle grey after the white point and the curve: clearly brighter, but still a little
+        // darker than a day scene
+        double mid = tone.output(0.16f);
         assertTrue("mid " + mid, mid > 0.3 && mid < 0.45);
     }
 
@@ -53,9 +53,12 @@ public class ElsToneTest {
         ElsToneAdapter dark = new ElsToneAdapter();
         dark.measure(frame(0, 80), W, H);
         dark.update(0);
-        // a higher gamma is less lift: nearly black frames are mostly noise
-        assertTrue(tone.getGamma() + " vs " + dark.getGamma(), tone.getGamma() > dark.getGamma() + 0.05f);
+        // nearly black frames are mostly noise: their middle ends up darker than a dark scene's
+        float nearlyBlackMid = tone.output(9.0f / 255.0f), darkMid = dark.output(40.0f / 255.0f);
+        assertTrue(nearlyBlackMid + " vs " + darkMid, nearlyBlackMid < darkMid - 0.05f);
         assertTrue(tone.getGamma() >= 0.55f);
+        // and never stretched more than twice
+        assertTrue(tone.getLift() <= 1.0f + 1e-4f);
     }
 
     @Test
@@ -115,5 +118,25 @@ public class ElsToneTest {
         tone.update(FRAME_NS);
         assertEquals(1.0f, tone.getGamma(), 0.0f);
         assertEquals(0.0f, tone.getBlack(), 0.0f);
+    }
+
+    @Test
+    public void dimRoomIsStretchedToAWhitePoint() {
+        // a dim room: nothing brighter than about 0.25 (the 12C's night clip, Dec 2026)
+        ElsToneAdapter tone = new ElsToneAdapter();
+        tone.measure(frame(0, 64), W, H);
+        tone.update(0);
+        assertTrue("lift " + tone.getLift(), tone.getLift() > 0.5f);
+        // its brightest part comes up a long way, without clipping
+        float top = tone.output(63.0f / 255.0f);
+        assertTrue("top " + top, top > 0.55f && top <= 1.0f);
+    }
+
+    @Test
+    public void sceneWithWhitesIsNotStretched() {
+        ElsToneAdapter tone = new ElsToneAdapter();
+        tone.measure(frame(0, 255), W, H);
+        tone.update(0);
+        assertEquals(0.0f, tone.getLift(), 1e-4f);
     }
 }

@@ -1551,8 +1551,8 @@ public class CameraController2 extends CameraController {
         return (whole > 0 ? whole + " " : "") + rest + "/3";
     }
 
-    /** Leans the exposure thirds of a stop darker (0 for none) while the user's own exposure
-     *  compensation is 0; applied now if apply, else with the next request. */
+    /** Leans the exposure thirds of a stop darker (negative: brighter; 0 for none), on top of
+     *  the user's own exposure compensation; applied now if apply, else with the next request. */
     private void setElsExposureLean(int thirds, boolean apply) {
         int value = 0;
         if( thirds != 0 ) {
@@ -1560,8 +1560,11 @@ public class CameraController2 extends CameraController {
             Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
             if( step == null || range == null || step.floatValue() <= 0.0f )
                 return;
-            // positive thirds are darker (highlights), negative brighter (night lift)
-            value = Math.max(range.getLower(), Math.min(range.getUpper(), -Math.round(thirds / 3.0f / step.floatValue())));
+            // positive thirds are darker (highlights), negative brighter (night lift); added to
+            // the user's own compensation, within the camera's range
+            int user = camera_settings.ae_exposure_compensation;
+            int total = Math.max(range.getLower(), Math.min(range.getUpper(), user - Math.round(thirds / 3.0f / step.floatValue())));
+            value = total - user;
         }
         if( value == camera_settings.els_exposure_lean )
             return;
@@ -1833,13 +1836,15 @@ public class CameraController2 extends CameraController {
                 saveElsGuardFindings(guarded);
             }
         });
-        net.sourceforge.opencamera.ElsDiagnostics.event("exposure lean: keep skies " + want_highlight_exposure + ", night lift " + want_night_lift
-                + (!stabilizing ? ", off (needs stabilization)" : camera_settings.has_iso ? ", off (manual ISO)"
-                : camera_settings.ae_exposure_compensation != 0 ? ", off (exposure compensation " + camera_settings.ae_exposure_compensation + ")" : ""));
-        if( stabilizing && (want_highlight_exposure || want_night_lift) && !camera_settings.has_iso && camera_settings.ae_exposure_compensation == 0 ) {
-            // Phase 9 highlight protection and Phase 10 night lift: only while the exposure is the
-            // camera's own
-            renderer.setHighlightLean(want_highlight_exposure, want_night_lift, new Runnable() {
+        // keep skies only while the exposure is the camera's own; the night lift also adds to the
+        // user's own exposure compensation (people brighten night scenes themselves)
+        final boolean lean_skies = want_highlight_exposure && camera_settings.ae_exposure_compensation == 0;
+        net.sourceforge.opencamera.ElsDiagnostics.event("exposure lean: keep skies " + lean_skies + ", night lift " + want_night_lift
+                + ", exposure compensation " + camera_settings.ae_exposure_compensation
+                + (!stabilizing ? ", off (needs stabilization)" : camera_settings.has_iso ? ", off (manual ISO)" : ""));
+        if( stabilizing && (lean_skies || want_night_lift) && !camera_settings.has_iso ) {
+            // Phase 9 highlight protection and Phase 10 night lift
+            renderer.setHighlightLean(lean_skies, want_night_lift, new Runnable() {
                 @Override
                 public void run() {
                     applyElsExposureLean(guarded);
@@ -5060,8 +5065,8 @@ public class CameraController2 extends CameraController {
         if( previewBuilder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) == null )
             return 0;
         int value = previewBuilder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
-        if( camera_settings.els_exposure_lean != 0 && value == camera_settings.els_exposure_lean && camera_settings.ae_exposure_compensation == 0 )
-            return 0; // ELS's highlight protection, not the user's
+        if( camera_settings.els_exposure_lean != 0 && value == camera_settings.ae_exposure_compensation + camera_settings.els_exposure_lean )
+            return camera_settings.ae_exposure_compensation; // ELS's lean is not the user's
         return value;
     }
 
