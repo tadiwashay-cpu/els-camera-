@@ -1864,7 +1864,10 @@ public class CameraController2 extends CameraController {
         }
         try {
             String profile = PreferenceManager.getDefaultSharedPreferences(context).getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off");
-            if( !"off".equals(profile) ) {
+            if( ElsAutoProfile.PREF_VALUE.equals(profile) ) {
+                message.append(". Picture profile ").append(ElsAutoProfile.name(ElsAutoProfile.getChosen()));
+            }
+            else if( !"off".equals(profile) ) {
                 // e.g. REC709: its curve is much darker in the shadows than the camera's own, and
                 // ELS's light adjustments assume the camera's own
                 message.append(". Video picture profile is not Default (Settings > Video): videos come out darker, most of all at night");

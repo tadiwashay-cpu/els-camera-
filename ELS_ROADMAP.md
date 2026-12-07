@@ -453,6 +453,14 @@ Changes:
   from the slow night start).
 - The ELS message at the start of recording says when the Video picture profile isn't Default.
 
+- New Video picture profile "Auto: REC709 by day, sRGB at dusk, Default at night" (ElsAutoProfile,
+  tested in ElsAutoProfileTest): the user found REC709 cleaner in daylight but far too dark at
+  night. The light is the camera's exposure time x ISO: up to 2 (e.g. 1/100 s at ISO 200) is
+  daylight, from 20 (1/30 s at ISO 600) is night, sRGB (brighter shadows than REC709) in between.
+  Chosen when recording starts and while the camera screen is open (at most every 3 s, only when
+  clearly past a threshold), never during a recording, as the picture would jump in brightness.
+  Each change is in the log.
+
 Next: a 12C log at 1080p (Video picture profile Default): noise reduction should come on after
 about 10 s and stay on if the phone keeps up.
 

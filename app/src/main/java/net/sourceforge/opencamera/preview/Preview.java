@@ -1256,6 +1256,38 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
      *  will record (1 to show all of it). Called from drawing, so the change is posted.
      */
     private float [] els_look_matrix; // the colour matrix on the preview, or null
+    private long els_auto_profile_ms; // when the automatic picture profile last changed
+
+    /** ELS: for the "Auto: day, dusk, night" video picture profile (ElsAutoProfile), picks the
+     *  curve from the camera's latest exposure. While the camera screen is open (not recording),
+     *  at most every few seconds; and when a recording starts (startingRecording), so the
+     *  recording gets the curve for the light it starts in. Never during a recording (the
+     *  picture would jump in brightness). Main thread. */
+    public void elsUpdateAutoProfile(boolean startingRecording) {
+        if( camera_controller == null || !is_video || !supports_tonemap_curve || video_high_speed )
+            return;
+        if( !startingRecording && isVideoRecording() )
+            return;
+        android.content.SharedPreferences sp = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext());
+        if( !net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.PREF_VALUE.equals(sp.getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off")) )
+            return;
+        if( !camera_controller.captureResultHasExposureTime() || !camera_controller.captureResultHasIso() )
+            return;
+        long now = System.currentTimeMillis();
+        if( !startingRecording && now - els_auto_profile_ms < (long)(1000 * net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.MIN_SECONDS_BETWEEN) && now >= els_auto_profile_ms )
+            return;
+        int current = net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.getChosen();
+        int choice = net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.decide(camera_controller.captureResultExposureTime(), camera_controller.captureResultIso(), current);
+        if( choice == current && !startingRecording )
+            return;
+        net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.setChosen(choice);
+        if( choice != current ) {
+            els_auto_profile_ms = now;
+            net.sourceforge.opencamera.ElsDiagnostics.event("picture profile (auto): " + net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.name(choice)
+                    + ", exposure " + camera_controller.captureResultExposureTime() / 1000 + " us, ISO " + camera_controller.captureResultIso());
+        }
+        camera_controller.setTonemapProfile(applicationInterface.getVideoTonemapProfile(), 0.0f, 0.0f);
+    }
 
     /** ELS Phase 3: shows a colour look on the camera screen, as a colour matrix (see
      *  ElsLookPreview), or none if null. Only with the TextureView (camera2). Main thread. */
@@ -6265,6 +6297,14 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
         test_called_next_output_file = false;
         test_started_next_output_file = false;
         nextVideoFileInfo = null;
+        if( !max_filesize_restart ) {
+            try {
+                elsUpdateAutoProfile(true);
+            }
+            catch(RuntimeException e) {
+                Log.e(TAG, "ELS automatic picture profile failed: " + e);
+            }
+        }
         final VideoProfile profile = getVideoProfile();
         VideoFileInfo info = createVideoFile(profile.fileExtension);
         if( info == null ) {

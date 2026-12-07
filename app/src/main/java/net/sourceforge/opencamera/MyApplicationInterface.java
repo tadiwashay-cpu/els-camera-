@@ -869,6 +869,13 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         switch( video_log ) {
             case "off":
                 return CameraController.TonemapProfile.TONEMAPPROFILE_OFF;
+            case net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.PREF_VALUE: {
+                // ELS: chosen from the light (see Preview.elsUpdateAutoProfile())
+                int chosen = net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.getChosen();
+                return chosen == net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.DAY ? CameraController.TonemapProfile.TONEMAPPROFILE_REC709
+                        : chosen == net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.DUSK ? CameraController.TonemapProfile.TONEMAPPROFILE_SRGB
+                        : CameraController.TonemapProfile.TONEMAPPROFILE_OFF;
+            }
             case "rec709":
                 return CameraController.TonemapProfile.TONEMAPPROFILE_REC709;
             case "srgb":
@@ -897,6 +904,7 @@ public class MyApplicationInterface extends BasicApplicationInterface {
         // remember to update getVideoTonemapProfile() if adding/changing modes
         switch( video_log ) {
             case "off":
+            case net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.PREF_VALUE:
             case "rec709":
             case "srgb":
             case "gamma":

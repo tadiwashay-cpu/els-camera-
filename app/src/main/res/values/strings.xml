@@ -909,6 +909,7 @@
     <string name="preference_select_remote">Select remote device</string>
 
     <string name="preference_video_rec709">REC709</string>
+    <string name="preference_video_els_auto">Auto: REC709 by day, sRGB at dusk, Default at night</string>
     <string name="preference_video_srgb">sRGB</string>
     <string name="preference_video_gamma">Gamma</string>
     <string name="preference_video_jtvideo" translatable="false">JTVideo</string>

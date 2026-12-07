@@ -1877,6 +1877,7 @@ public class DrawPreview {
         }
         Preview preview = main_activity.getPreview();
         preview.setElsLookMatrix(preview.isVideo() ? els_look_matrix : null);
+        preview.elsUpdateAutoProfile(false);
     }
 
     private void drawElsCropGuide(Canvas canvas) {
