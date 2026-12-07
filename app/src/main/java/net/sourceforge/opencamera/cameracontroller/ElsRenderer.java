@@ -1167,6 +1167,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private volatile boolean highlightLeanOn = false;
     private volatile int exposureLean = 0;
     private volatile Runnable exposureLeanListener;
+    private double lastLightLog = Double.NEGATIVE_INFINITY; // analysis thread
 
     /** Phase 9 highlight protection: when on, listener is called (on the analysis thread) when
      *  the exposure lean (getExposureLean) changes. Call before recording starts. */
@@ -2141,7 +2142,15 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if( localToneOn )
                 localTone.measure(luma, analysisWidth, analysisHeight);
             if( highlightLeanOn ) {
-                int lean = highlightLean.update(luma, analysisWidth, analysisHeight, System.nanoTime() / 1.0e9);
+                double now = System.nanoTime() / 1.0e9;
+                int lean = highlightLean.update(luma, analysisWidth, analysisHeight, now);
+                if( now - lastLightLog >= 5.0 ) {
+                    // what the lean sees, so a log shows why it did or didn't change
+                    lastLightLog = now;
+                    net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
+                            "light: middle %.2f (as without the lean), clipped %.1f%%, lean %d/3",
+                            highlightLean.getLastMedian(), 100.0 * highlightLean.getLastClipped(), lean));
+                }
                 if( lean != exposureLean ) {
                     net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
                             "exposure lean: %d/3 stop darker, negative is brighter (clipped %.1f%%, middle %.2f)",

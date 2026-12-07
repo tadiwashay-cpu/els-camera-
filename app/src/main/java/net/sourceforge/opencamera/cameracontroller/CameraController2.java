@@ -1833,6 +1833,9 @@ public class CameraController2 extends CameraController {
                 saveElsGuardFindings(guarded);
             }
         });
+        net.sourceforge.opencamera.ElsDiagnostics.event("exposure lean: keep skies " + want_highlight_exposure + ", night lift " + want_night_lift
+                + (!stabilizing ? ", off (needs stabilization)" : camera_settings.has_iso ? ", off (manual ISO)"
+                : camera_settings.ae_exposure_compensation != 0 ? ", off (exposure compensation " + camera_settings.ae_exposure_compensation + ")" : ""));
         if( stabilizing && (want_highlight_exposure || want_night_lift) && !camera_settings.has_iso && camera_settings.ae_exposure_compensation == 0 ) {
             // Phase 9 highlight protection and Phase 10 night lift: only while the exposure is the
             // camera's own

@@ -47,8 +47,9 @@ public class ElsFrameMemory {
     /** Auto on a low RAM phone: all of 1080p's longest lookahead (68 MB), and 13 stored
      *  frames at 1440p. */
     static final long LOW_RAM_AUTO = 72L * MB;
-    /** The most a low RAM phone may be given. */
-    static final long LOW_RAM_MAX = 128L * MB;
+    /** The most a low RAM phone may be given, whatever is chosen in Settings: the same as Auto.
+     *  The 12C was closed by Android again while recording 1440p with 121 MB (Dec 2026). */
+    static final long LOW_RAM_MAX = LOW_RAM_AUTO;
 
     public static boolean isLowRam(long totalRam) {
         return totalRam > 0 && totalRam < LOW_RAM_BYTES;

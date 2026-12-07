@@ -28,9 +28,9 @@ public class ElsFrameMemoryTest {
 
     @Test
     public void choiceIsCappedByTheRam() {
-        // on the 12C at most 128 MB, whatever is chosen
-        assertEquals(128 * MB, ElsFrameMemory.budget("1024", REDMI_12C));
-        assertEquals(128 * MB, ElsFrameMemory.maxBudget(REDMI_12C));
+        // on the 12C at most 72 MB (as Auto), whatever is chosen
+        assertEquals(72 * MB, ElsFrameMemory.budget("1024", REDMI_12C));
+        assertEquals(72 * MB, ElsFrameMemory.maxBudget(REDMI_12C));
         // a 4 GB phone: 1 GB is allowed (under 45% of its RAM), 2 GB isn't
         assertEquals(1024 * MB, ElsFrameMemory.budget("1024", PHONE_4GB));
         long capped = ElsFrameMemory.budget("2048", PHONE_4GB);
