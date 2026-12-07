@@ -489,7 +489,23 @@ about 10 s and stay on if the phone keeps up.
 - Not done: a 3-frame noise reduction (previous and next frame) to clean up the lifted grain.
   First a 12C log needs to show the 2-frame one is affordable at 1080p.
 
-## Next fix (requested Dec 2026): check each feature against the phone's hardware
+## Hardware check per feature (requested Dec 2026)
+
+Done (first part): ElsDeviceCheck, tested in ElsDeviceCheckTest. No OpenGL ES 3: ELS is off,
+plain recording. Under 2.5 GB of RAM or a LEGACY camera: ELS colour looks only, no
+stabilization (Settings shows why; a pill says it once). 3 GB class: frame memory limited to
+72 MB and slow sizes learned (as before). Still to do from the list below: a first-run speed
+benchmark per size, so slow sizes are known before the first recording.
+
+Seventh set of 12C logs (build els.42, at night, picture profile Auto):
+- Night lift was off: the user's exposure compensation was +2. The lean now adds to the user's
+  compensation (keep skies still only at 0).
+- The clip's middle was 40/255 (27 with REC709 before) and its brightest 1% only about 65:
+  adaptive light now also stretches dark scenes with nothing near white to a white point (at
+  most twice), so a clip like it comes out at about 66.
+- 1080p held 28.6-29.6 fps; no low-memory close with the 72 MB cap.
+
+Original request:
 
 Before turning a feature on, check that this phone can run it, and limit phones far below the
 need:

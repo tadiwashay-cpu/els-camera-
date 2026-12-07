@@ -1749,6 +1749,31 @@ public class CameraController2 extends CameraController {
                 showElsToast("ELS is not available in this video mode");
             return recorder_surface;
         }
+        {
+            // what this phone's hardware can run (ElsDeviceCheck)
+            long ram = ElsDeviceCheck.ram(context);
+            int gles = ElsDeviceCheck.glEsVersion(context);
+            Integer level = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            int hardware_level = level != null ? level : -1;
+            int tier = ElsDeviceCheck.tier(ram, gles, hardware_level);
+            if( tier != ElsDeviceCheck.FULL ) {
+                String reason = ElsDeviceCheck.reason(ram, gles, hardware_level);
+                net.sourceforge.opencamera.ElsDiagnostics.event("phone check: " + reason);
+                // tell the user once; it is in Settings too
+                SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
+                if( !sp.getBoolean("els_device_check_told_v1", false) ) {
+                    sp.edit().putBoolean("els_device_check_told_v1", true).apply();
+                    net.sourceforge.opencamera.ElsIsland.show(context, tier == ElsDeviceCheck.NONE
+                            ? "ELS is off on this phone: it needs OpenGL ES 3"
+                            : "ELS stabilization is off on this phone: ELS colour only");
+                }
+                if( tier == ElsDeviceCheck.NONE )
+                    return recorder_surface;
+                want_stabilize = false;
+                if( mode == ElsRenderer.MODE_OFF && !want_quality )
+                    return recorder_surface;
+            }
+        }
         if( want_stabilize && camera_settings.video_stabilization ) {
             // the camera's own stabilization already moves the picture about, which would confuse
             // ELS's motion analysis: use one or the other

@@ -201,6 +201,23 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
                 pg.removePreference(pref);
         }
 
+        try {
+            // ELS: what this phone's hardware can run (the camera's level is checked when recording)
+            long ram = net.sourceforge.opencamera.cameracontroller.ElsDeviceCheck.ram(getActivity());
+            int gles = net.sourceforge.opencamera.cameracontroller.ElsDeviceCheck.glEsVersion(getActivity());
+            String reason = net.sourceforge.opencamera.cameracontroller.ElsDeviceCheck.reason(ram, gles, -1);
+            if( reason != null ) {
+                Preference pref = findPreference(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE);
+                if( pref != null ) {
+                    pref.setEnabled(false);
+                    pref.setSummary("Not available: " + reason);
+                }
+            }
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "failed to check the phone for ELS: " + e);
+        }
+
         if( MyDebug.LOG )
             Log.d(TAG, "onCreate done");
     }
