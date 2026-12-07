@@ -286,8 +286,8 @@ public class CameraController2 extends CameraController {
     /** Capture sizes with this many pixels or more were too slow for the phone (see ElsFrameRateGuard). */
     private static final String ELS_SLOW_CAPTURE_PREF = ElsRenderer.PREF_SLOW_CAPTURE_PIXELS;
     /** Recordings capturing this many pixels or more start with the lighter work. (A new name:
-     *  the first one was also set by the slow start of a recording, and is ignored.) */
-    private static final String ELS_LIGHTER_PREF = "els_lighter_capture_pixels_v2";
+     *  the earlier ones were also set by the slow start of a recording, and are ignored.) */
+    private static final String ELS_LIGHTER_PREF = "els_lighter_capture_pixels_v3";
     private static final float ELS_MAX_CAPTURE_SCALE = 1.5f;
     // ELS: {requested, reported} edge (sharpening) mode from the latest capture result that had
     // both, or null if none yet; lets us tell whether the camera honours EDGE_MODE_OFF
@@ -1861,6 +1861,16 @@ public class CameraController2 extends CameraController {
                         ? String.format(java.util.Locale.US, " (about %.0f fps)", managed) : "")
                         .append(": 1920x1080 is smooth");
             }
+        }
+        try {
+            String profile = PreferenceManager.getDefaultSharedPreferences(context).getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off");
+            if( !"off".equals(profile) ) {
+                // e.g. REC709: its curve is much darker in the shadows than the camera's own, and
+                // ELS's light adjustments assume the camera's own
+                message.append(". Video picture profile is not Default (Settings > Video): videos come out darker, most of all at night");
+            }
+        }
+        catch(RuntimeException ignored) {
         }
         showElsToast(message.toString());
         return renderer.getInputSurface();

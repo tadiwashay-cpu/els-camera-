@@ -1015,7 +1015,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             if( level != guardLevel ) {
                 Log.d(TAG, "frame rate guard: level " + guardLevel + " -> " + level + " (camera frames " + cameraFrames + ", processed " + processedFrames + ")");
                 net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + guardLevel + " -> " + level
-                        + (level < guardLevel ? " (only the start was slow)" : ""));
+                        + (level < guardLevel ? " (the start is over)" : ""));
             }
             if( needed && !guardNeeded )
                 net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + level + " is needed");
@@ -1735,6 +1735,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( error != GLES20.GL_NO_ERROR )
             throw new RuntimeException("GL error setting up stabilization: " + error);
         warmUpGl(inW, inH, chromaW, chromaH);
+        // the start of a recording is its slowest part: begin with the lighter work
+        rateGuard.beginLighter();
+        guardLevel = rateGuard.getLevel();
 
         estimator = new ElsMotionEstimator(analysisWidth, analysisHeight, focalNorm);
         lastAnalysedIndex = -1;

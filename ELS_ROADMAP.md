@@ -438,8 +438,23 @@ Not done, honestly:
 - ColorChecker calibration: needs a physical 24-patch chart filmed on the phone.
 - Trimming the settings list (Simplify the UI) is still to do.
 
-Next: a 12C log at 1080p from this build: the start should no longer step down for good, and
-noise reduction should stay on if the phone keeps up with it.
+Sixth set of 12C logs (build els.35, at night):
+- No low-memory kill, even at 1440p (121 MB of frames, 35 s). 1440p still averaged 23.8 fps.
+- 1080p: the start was slow for about 12 s at night (camera 15-27 fps), not 3-4 s, so the guard
+  decided the lower level was needed at 12 s and noise reduction stayed off. From 13 s on it
+  ran at about 29.6 fps.
+- The video was very dark: the Video picture profile had been set to REC709, whose curve is much
+  darker in the shadows than the camera's own. Tracking was often lost in the dark.
+Changes:
+- Every stabilized recording begins with the lighter work (the start is the slowest part) and
+  goes to the normal work once, after 8 s, when the phone has kept up well for 3 s (94% of a
+  fixed 30, since the 12C's "30" gives 29.6). A lower level is only saved after a step down
+  past 8 s or 30 s without keeping up well. The saved setting is renamed again (els.35 saved one
+  from the slow night start).
+- The ELS message at the start of recording says when the Video picture profile isn't Default.
+
+Next: a 12C log at 1080p (Video picture profile Default): noise reduction should come on after
+about 10 s and stay on if the phone keeps up.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

@@ -40,12 +40,15 @@ public class ElsFrameRateGuard {
     static final double SLOW_SECONDS = 1.5;
     private static final double WINDOW_SECONDS = 1.0;
     private static final double SETTLE_SECONDS = 1.0; // ignore the start of the recording
-    static final double STARTUP_SECONDS = 6.0;
+    static final double STARTUP_SECONDS = 8.0;
     /** Share of the frames (and of the fixed rate) processed for the processing to count as
      *  keeping up well after a step down in the startup. */
     static final double RECOVER_SHARE = 0.95;
+    /** As RECOVER_SHARE, of the fixed frame rate (a camera fixed at 30 may give 29.6). */
+    static final double RECOVER_SHARE_EXPECTED = 0.94;
     static final double RECOVER_SECONDS = 3.0;
-    static final double DECIDE_SECONDS = 12.0;
+    /** In Redmi 12C logs at night the start was slow for about 12 s. */
+    static final double DECIDE_SECONDS = 30.0;
 
     private int level = LEVEL_NORMAL;
     private double startTime = -1.0;
@@ -113,7 +116,7 @@ public class ElsFrameRateGuard {
         else {
             slowFor = 0.0;
             boolean well = processed >= RECOVER_SHARE * camera
-                    && (expectedFps <= 0.0 || processed >= RECOVER_SHARE * expectedFps * span);
+                    && (expectedFps <= 0.0 || processed >= RECOVER_SHARE_EXPECTED * expectedFps * span);
             keptUpFor = well ? keptUpFor + span : 0.0;
             if( level > startLevel && !recovered && !steppedAfterStartup && elapsed >= STARTUP_SECONDS
                     && elapsed < DECIDE_SECONDS && keptUpFor >= RECOVER_SECONDS ) {
@@ -138,10 +141,19 @@ public class ElsFrameRateGuard {
         return level;
     }
 
+    /** Starts the recording with the lighter work, which the start (the slowest part) can
+     *  usually keep up with, going to the level it should work at (normal, or what startAt
+     *  set) once the startup is over and the phone keeps up well (see the class notes). Without
+     *  this, the start drops frames until the guard steps down. */
+    public void beginLighter() {
+        level = Math.max(level, LEVEL_LIGHTER);
+    }
+
     /** Starts at a level already found to be needed (in an earlier recording on this phone), so
      *  the start of the recording isn't slow while the guard finds it again. */
     public void startAt(int level) {
-        this.level = Math.max(this.level, Math.min(level, LEVEL_LIGHTEST));
-        this.startLevel = Math.max(this.startLevel, this.level);
+        level = Math.min(level, LEVEL_LIGHTEST);
+        this.level = Math.max(this.level, level);
+        this.startLevel = Math.max(this.startLevel, level);
     }
 }

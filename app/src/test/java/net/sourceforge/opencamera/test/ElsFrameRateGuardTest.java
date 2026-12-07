@@ -108,10 +108,45 @@ public class ElsFrameRateGuardTest {
         run(guard, time, counts, 4, 30, 28.2);
         assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, guard.getLevel());
         assertFalse(guard.neededLowerLevel());
-        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 10, 30, 28.2));
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 25, 30, 28.2));
         assertTrue(guard.neededLowerLevel());
         // too late to go back now
         assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 10, 30, 30));
+    }
+
+    @Test
+    public void beginsLighterAndStepsUpOnceRunning() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.setExpectedFps(30);
+        guard.beginLighter();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        // the slow start, kept up with at the lighter level
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 4, 30, 28));
+        // once running (the 12C at night: about 29.6 fps from a camera fixed at 30)
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, time, counts, 20, 29.6, 29.6));
+        assertFalse(guard.neededLowerLevel());
+    }
+
+    @Test
+    public void beginsLighterAndStaysIfNeverRunningWell() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.beginLighter();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 20, 30, 28.2));
+        assertFalse(guard.neededLowerLevel());
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 15, 30, 28.2));
+        assertTrue(guard.neededLowerLevel());
+    }
+
+    @Test
+    public void beginLighterDoesNothingWhenAlreadyLighter() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.startAt(ElsFrameRateGuard.LEVEL_LIGHTER);
+        guard.beginLighter();
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, new double[1], new long[2], 20, 30, 30));
+        assertFalse(guard.neededLowerLevel());
     }
 
     @Test
