@@ -97,4 +97,39 @@ public class ElsHighlightLeanTest {
         run(lean, time, 0.6, 30, 3.0, 0.12); // a flash of sky as the camera pans past
         assertEquals(0, run(lean, time, 5, 0, 0.12, 0.12));
     }
+
+    @Test
+    public void darkSceneIsLiftedAtNight() {
+        ElsHighlightLean lean = new ElsHighlightLean();
+        lean.setNightLift(true);
+        double[] time = new double[1];
+        // a dim street (no sky): waits half a second, then a whole stop brighter at once
+        assertEquals(0, run(lean, time, 0.4, 0, 0.0, 0.01));
+        assertEquals(-ElsHighlightLean.NIGHT_STEPS, run(lean, time, 0.3, 0, 0.0, 0.01));
+        // and stays there while the scene stays dark
+        assertEquals(-ElsHighlightLean.NIGHT_STEPS, run(lean, time, 10, 0, 0.0, 0.01));
+        // lights on: back to the camera's own exposure
+        assertEquals(0, run(lean, time, 1.0, 0, 0.0, 0.1));
+    }
+
+    @Test
+    public void noNightLiftUnlessAsked() {
+        ElsHighlightLean lean = new ElsHighlightLean();
+        double[] time = new double[1];
+        assertEquals(0, run(lean, time, 10, 0, 0.0, 0.01));
+    }
+
+    @Test
+    public void streetLampsDontStopTheLiftButBigLightsDo() {
+        // a couple of lamps (under 2% of the picture): lifted all the same
+        ElsHighlightLean lean = new ElsHighlightLean();
+        lean.setNightLift(true);
+        double[] time = new double[1];
+        assertEquals(-ElsHighlightLean.NIGHT_STEPS, run(lean, time, 1.0, 3, 3.0, 0.01));
+        // a big lit shop window (a tenth of the picture): not lifted
+        ElsHighlightLean lit = new ElsHighlightLean();
+        lit.setNightLift(true);
+        double[] t2 = new double[1];
+        assertEquals(0, run(lit, t2, 5, 20, 0.6, 0.01));
+    }
 }

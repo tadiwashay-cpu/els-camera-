@@ -16,6 +16,7 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 | 7 | Walk, Pan, Super Steady and Lock on point modes | Done, tested on the 12C |
 | 8 | Polish: thermal tuning, Auto mode (post-record pass not needed) | Done, needs testing on the 12C |
 | 9 | Light and colour engine: low-cost iPhone-style processing (plan below) | Done except the experimental and optional items (see the end of the Phase 9 notes) |
+| 10 | Night video and notices: night lift, pill notices, private performance stats | Done, needs a night test on the 12C |
 
 ## Phase 4 notes
 
@@ -463,6 +464,29 @@ Changes:
 
 Next: a 12C log at 1080p (Video picture profile Default): noise reduction should come on after
 about 10 s and stay on if the phone keeps up.
+
+## Phase 10 notes (night video, notices)
+
+- Notices: ELS's changes show in a small black pill at the top of the screen (ElsIsland) instead
+  of toasts: ELS on and its size, the picture profile Auto picked, the exposure leaned for the
+  sky or the night, a size that will record at 24 fps from now on, low memory. One view that is
+  hidden when not in use, so it costs nothing while recording.
+- Private: how a recording performed (the fps it managed) is only written to the diagnostics
+  log, never shown.
+- Night lift (Settings > Video > Brighter night video, on by default): while recording with ELS
+  stabilization, a dark scene (middle of the picture below 0.15) gets the exposure leaned a whole
+  stop brighter, as exposure compensation, so the camera uses more sensor gain. It goes back when
+  the scene is bright enough (0.25) or the lift would blow out big lights (street lamps are
+  allowed). Only while the exposure is the camera's own (no manual ISO, compensation 0).
+- How other apps make night video brighter (research, Dec 2026): LMC 8.4's night sight is a photo
+  mode (slow shutter, several frames). Bright night video comes from a longer exposure per frame,
+  which means a lower frame rate and more motion blur, or from more gain, which means more grain.
+  Android 15's Low Light Boost (CONTROL_AE_MODE_ON_LOW_LIGHT_BOOST_BRIGHTNESS_PRIORITY) does the
+  former, down to about 10 fps; the 12C is on Android 14, so it doesn't have it. With ELS's steady
+  30 fps the 12C's exposure is capped at 1/30 s, so the lift can only add gain: if the camera is
+  already at its highest gain, the lift can't make it brighter. The log shows the ISO.
+- Not done: a 3-frame noise reduction (previous and next frame) to clean up the lifted grain.
+  First a 12C log needs to show the 2-frame one is affordable at 1080p.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

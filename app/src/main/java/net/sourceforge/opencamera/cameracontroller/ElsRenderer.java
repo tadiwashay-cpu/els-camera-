@@ -110,6 +110,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** Lean the exposure a little darker in contrasty scenes, to keep highlights (ElsHighlightLean). */
     public static final String PREF_HIGHLIGHT_EXPOSURE = "preference_els_highlight_exposure";
     public static final boolean PREF_HIGHLIGHT_EXPOSURE_DEFAULT = true;
+    /** Phase 10: lean the exposure brighter in dark scenes (ElsHighlightLean's night lift). */
+    public static final String PREF_NIGHT_LIFT = "preference_els_night_lift";
+    public static final boolean PREF_NIGHT_LIFT_DEFAULT = true;
     /** Learned: recordings this many pixels or more are made at 24 fps rather than 30, because
      *  this phone couldn't keep up with ELS at 30 there (only sizes above 1080p). */
     public static final String PREF_24FPS_PIXELS = "els_24fps_pixels";
@@ -1168,12 +1171,20 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** Phase 9 highlight protection: when on, listener is called (on the analysis thread) when
      *  the exposure lean (getExposureLean) changes. Call before recording starts. */
     public void setHighlightLean(boolean on, Runnable listener) {
-        exposureLeanListener = listener;
-        highlightLeanOn = on;
+        setHighlightLean(on, false, listener);
     }
 
-    /** How much darker the camera's exposure should be, in thirds of a stop (0 to
-     *  ElsHighlightLean.MAX_STEPS). */
+    /** As setHighlightLean(on, listener), with the Phase 10 night lift (leaning brighter in dark
+     *  scenes) if night. */
+    public void setHighlightLean(boolean highlights, boolean night, Runnable listener) {
+        exposureLeanListener = listener;
+        highlightLean.setProtectHighlights(highlights);
+        highlightLean.setNightLift(night);
+        highlightLeanOn = highlights || night;
+    }
+
+    /** How much darker the camera's exposure should be, in thirds of a stop
+     *  (-ElsHighlightLean.NIGHT_STEPS, brighter, to ElsHighlightLean.MAX_STEPS). */
     public int getExposureLean() {
         return exposureLean;
     }
@@ -2133,7 +2144,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 int lean = highlightLean.update(luma, analysisWidth, analysisHeight, System.nanoTime() / 1.0e9);
                 if( lean != exposureLean ) {
                     net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
-                            "highlights: exposure %d/3 stop darker (clipped %.1f%%, middle %.2f)",
+                            "exposure lean: %d/3 stop darker, negative is brighter (clipped %.1f%%, middle %.2f)",
                             lean, 100.0 * highlightLean.getLastClipped(), highlightLean.getLastMedian()));
                     exposureLean = lean;
                     Runnable listener = exposureLeanListener;

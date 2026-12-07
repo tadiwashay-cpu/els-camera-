@@ -69,7 +69,6 @@ import android.view.TextureView;
 import android.view.WindowMetrics;
 import android.content.SharedPreferences; // ELS: to read the ELS video look settings
 import android.preference.PreferenceManager; // ELS: to read the ELS video look setting
-import android.widget.Toast; // ELS: to tell the user whether the ELS stage started
 
 /** Provides support using Android 5's Camera 2 API
  *  android.hardware.camera2.*.
@@ -1492,7 +1491,7 @@ public class CameraController2 extends CameraController {
                 }
             }
             if( saveElsGuardFindings(renderer) )
-                showElsToast("ELS will use a lighter capture size so videos keep a smooth frame rate");
+                showElsPill("ELS: lighter capture from now on, for smoother video", "ELS will use a lighter capture size so videos keep a smooth frame rate");
             else if( renderer.recordingSizeTooBig() ) {
                 long pixels = renderer.getWidth() * (long)renderer.getHeight();
                 if( pixels <= ElsRenderer.MAX_PIXELS_AT_30 ) {
@@ -1501,13 +1500,16 @@ public class CameraController2 extends CameraController {
                             "ELS: this recording averaged about %.0f fps", renderer.getAverageFps()));
                 }
                 else if( renderer.getTargetFps() > 25.0 && hasElsFpsRangeTo(24) ) {
-                    showElsToast(String.format(java.util.Locale.US,
+                    showElsPill(String.format(java.util.Locale.US, "%dx%d will record at 24 fps from now on",
+                            renderer.getWidth(), renderer.getHeight()),
+                            String.format(java.util.Locale.US,
                             "This phone managed about %.0f fps with ELS at %dx%d, so this size will record at 24 fps from now on. Choose 30 FPS in Settings to keep 30",
                             renderer.getAverageFps(), renderer.getWidth(), renderer.getHeight()));
                 }
                 else {
-                    showElsToast(String.format(java.util.Locale.US,
-                            "This phone only managed about %.0f fps with ELS at %dx%d. For smooth video, record at 1920x1080",
+                    // how the recording did is private: diagnostics only
+                    net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
+                            "ELS: this phone only managed about %.0f fps with ELS at %dx%d. For smooth video, record at 1920x1080",
                             renderer.getAverageFps(), renderer.getWidth(), renderer.getHeight()));
                 }
             }
@@ -1525,21 +1527,41 @@ public class CameraController2 extends CameraController {
             public void run() {
                 if( els_renderer != renderer || previewBuilder == null || camera_settings.ae_lock )
                     return; // (exposure locked by the user: leave it)
-                setElsExposureLean(renderer.getExposureLean(), true);
+                int before = camera_settings.els_exposure_lean;
+                int thirds = renderer.getExposureLean();
+                setElsExposureLean(thirds, true);
+                if( camera_settings.els_exposure_lean != before ) {
+                    // tell the user what changed (not how the recording is doing)
+                    if( thirds < 0 )
+                        net.sourceforge.opencamera.ElsIsland.show(context, "Night lift \u00b7 +" + formatThirds(-thirds) + " EV");
+                    else if( thirds > 0 )
+                        net.sourceforge.opencamera.ElsIsland.show(context, "Keeping bright skies \u00b7 \u2212" + formatThirds(thirds) + " EV");
+                    else
+                        net.sourceforge.opencamera.ElsIsland.show(context, "Exposure back to normal");
+                }
             }
         });
+    }
+
+    /** ELS: thirds of a stop as "1/3", "2/3", "1", "1 1/3"... */
+    private static String formatThirds(int thirds) {
+        int whole = thirds / 3, rest = thirds % 3;
+        if( rest == 0 )
+            return Integer.toString(whole);
+        return (whole > 0 ? whole + " " : "") + rest + "/3";
     }
 
     /** Leans the exposure thirds of a stop darker (0 for none) while the user's own exposure
      *  compensation is 0; applied now if apply, else with the next request. */
     private void setElsExposureLean(int thirds, boolean apply) {
         int value = 0;
-        if( thirds > 0 ) {
+        if( thirds != 0 ) {
             android.util.Rational step = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
             Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
             if( step == null || range == null || step.floatValue() <= 0.0f )
                 return;
-            value = Math.max(range.getLower(), -Math.round(thirds / 3.0f / step.floatValue()));
+            // positive thirds are darker (highlights), negative brighter (night lift)
+            value = Math.max(range.getLower(), Math.min(range.getUpper(), -Math.round(thirds / 3.0f / step.floatValue())));
         }
         if( value == camera_settings.els_exposure_lean )
             return;
@@ -1689,6 +1711,7 @@ public class CameraController2 extends CameraController {
         boolean want_skin_sky;
         boolean want_noise_reduction;
         boolean want_highlight_exposure;
+        boolean want_night_lift;
         ElsStabilizeMode stabilize_mode;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -1707,6 +1730,7 @@ public class CameraController2 extends CameraController {
             want_skin_sky = prefs.getBoolean(ElsRenderer.PREF_SKIN_SKY, ElsRenderer.PREF_SKIN_SKY_DEFAULT);
             want_noise_reduction = prefs.getBoolean(ElsRenderer.PREF_NOISE_REDUCTION, ElsRenderer.PREF_NOISE_REDUCTION_DEFAULT);
             want_highlight_exposure = prefs.getBoolean(ElsRenderer.PREF_HIGHLIGHT_EXPOSURE, ElsRenderer.PREF_HIGHLIGHT_EXPOSURE_DEFAULT);
+            want_night_lift = prefs.getBoolean(ElsRenderer.PREF_NIGHT_LIFT, ElsRenderer.PREF_NIGHT_LIFT_DEFAULT);
             stabilize_mode = ElsStabilizeMode.get(ElsStabilizeMode.fromPref(prefs.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT)));
         }
         catch(RuntimeException e) {
@@ -1809,9 +1833,10 @@ public class CameraController2 extends CameraController {
                 saveElsGuardFindings(guarded);
             }
         });
-        if( stabilizing && want_highlight_exposure && !camera_settings.has_iso && camera_settings.ae_exposure_compensation == 0 ) {
-            // Phase 9 highlight protection: only while the exposure is the camera's own
-            renderer.setHighlightLean(true, new Runnable() {
+        if( stabilizing && (want_highlight_exposure || want_night_lift) && !camera_settings.has_iso && camera_settings.ae_exposure_compensation == 0 ) {
+            // Phase 9 highlight protection and Phase 10 night lift: only while the exposure is the
+            // camera's own
+            renderer.setHighlightLean(want_highlight_exposure, want_night_lift, new Runnable() {
                 @Override
                 public void run() {
                     applyElsExposureLean(guarded);
@@ -1836,6 +1861,8 @@ public class CameraController2 extends CameraController {
             previewBuilder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
         }
         StringBuilder message = new StringBuilder("ELS");
+        // the pill: what is on, the size, the picture profile; the details go to the log
+        StringBuilder pill = new StringBuilder(stabilizing ? "ELS stabilization on" : "ELS on");
         if( stabilizing )
             message.append(" stabilization on").append(stabilize_mode.id != ElsStabilizeMode.STANDARD ? " (" + stabilize_mode.name() + ")" : "");
         else if( mode == ElsRenderer.MODE_OFF )
@@ -1851,6 +1878,7 @@ public class CameraController2 extends CameraController {
         if( capture_size != null )
             message.append(capture_size.getWidth()).append("x").append(capture_size.getHeight()).append(" \u2192 ");
         message.append(renderer.getWidth()).append("x").append(renderer.getHeight()).append(")");
+        pill.append(" \u00b7 ").append(renderer.getHeight()).append("p");
         if( stabilizing && target_fps > 25 && !hasElsFpsRangeTo(24) ) {
             SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
             if( ElsRenderer.isSlowSize(sp, renderer.getWidth() * (long)renderer.getHeight()) ) {
@@ -1860,22 +1888,25 @@ public class CameraController2 extends CameraController {
                 message.append(". This phone is too slow for ELS at this size").append(managed > 0.0f
                         ? String.format(java.util.Locale.US, " (about %.0f fps)", managed) : "")
                         .append(": 1920x1080 is smooth");
+                pill.append("\nToo slow at this size: 1080p is smooth");
             }
         }
         try {
             String profile = PreferenceManager.getDefaultSharedPreferences(context).getString(net.sourceforge.opencamera.PreferenceKeys.VideoLogPreferenceKey, "off");
             if( ElsAutoProfile.PREF_VALUE.equals(profile) ) {
                 message.append(". Picture profile ").append(ElsAutoProfile.name(ElsAutoProfile.getChosen()));
+                pill.append(" \u00b7 ").append(ElsAutoProfile.name(ElsAutoProfile.getChosen()));
             }
             else if( !"off".equals(profile) ) {
                 // e.g. REC709: its curve is much darker in the shadows than the camera's own, and
                 // ELS's light adjustments assume the camera's own
                 message.append(". Video picture profile is not Default (Settings > Video): videos come out darker, most of all at night");
+                pill.append("\nPicture profile isn't Default: darker at night");
             }
         }
         catch(RuntimeException ignored) {
         }
-        showElsToast(message.toString());
+        showElsPill(pill.toString(), message.toString());
         return renderer.getInputSurface();
     }
 
@@ -2050,16 +2081,15 @@ public class CameraController2 extends CameraController {
         return sharpening_off ? ElsRenderer.MODE_OFF : ElsRenderer.MODE_DESHARPEN;
     }
 
+    /** ELS: logs message to the diagnostics and shows it in the pill at the top of the screen. */
     private void showElsToast(final String message) {
-        net.sourceforge.opencamera.ElsDiagnostics.event("ELS: " + message);
-        if( context instanceof Activity ) {
-            ((Activity)context).runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    Toast.makeText(context, message, message.length() > 70 ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
-                }
-            });
-        }
+        showElsPill(message, message);
+    }
+
+    /** ELS: shows pill (short) at the top of the screen, and logs detail to the diagnostics. */
+    private void showElsPill(final String pill, final String detail) {
+        net.sourceforge.opencamera.ElsDiagnostics.event("ELS: " + detail);
+        net.sourceforge.opencamera.ElsIsland.show(context, pill);
     }
 
     @Override

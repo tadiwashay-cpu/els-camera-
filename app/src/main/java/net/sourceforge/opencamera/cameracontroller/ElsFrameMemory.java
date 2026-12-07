@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.preference.PreferenceManager;
 import android.util.Log;
-import android.widget.Toast;
 
 /** ELS: how much memory stabilization may use to hold frames (its lookahead), chosen by the user
  *  in Settings > Video or automatically from the phone's RAM.
@@ -171,7 +170,7 @@ public class ElsFrameMemory {
             warned = true;
             long free_mb = info.availMem / MB;
             net.sourceforge.opencamera.ElsDiagnostics.event("low memory warning: " + free_mb + " MB free, ELS expects to use " + expected / MB + " MB");
-            Toast.makeText(context, context.getString(net.sourceforge.opencamera.R.string.els_low_memory, free_mb), Toast.LENGTH_LONG).show();
+            net.sourceforge.opencamera.ElsIsland.show(context, context.getString(net.sourceforge.opencamera.R.string.els_low_memory, free_mb));
         }
     }
 }

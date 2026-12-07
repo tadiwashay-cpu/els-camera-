@@ -99,6 +99,13 @@
         />
 
     <CheckBoxPreference
+        android:key="preference_els_night_lift"
+        android:title="@string/preference_els_night_lift"
+        android:summary="@string/preference_els_night_lift_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
         android:key="preference_els_local_tone"
         android:title="@string/preference_els_local_tone"
         android:summary="@string/preference_els_local_tone_summary"

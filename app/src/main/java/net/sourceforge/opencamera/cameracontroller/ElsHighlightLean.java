@@ -14,6 +14,13 @@ package net.sourceforge.opencamera.cameracontroller;
  *  anything. Between the two thresholds nothing changes, and every change waits for the camera's
  *  exposure to settle after the last one, so it doesn't flicker.
  *
+ *  Phase 10 night lift (setNightLift): in a dark scene (the middle of the picture, as it would be
+ *  without the lean, below DARK_MEDIAN) the exposure is leaned brighter instead, by NIGHT_STEPS
+ *  thirds at once, as long as that wouldn't clip much more of the picture. The camera then uses
+ *  more sensor gain (and a longer shutter where the frame rate allows), which is cleaner than
+ *  brightening the picture afterwards. It goes back once the scene is bright enough
+ *  (NIGHT_ENOUGH_MEDIAN) or the lift clips too much. Negative steps are brighter.
+ *
  *  Measured from the grey copy (one byte a pixel, gamma encoded). Plain Java so it can be unit
  *  tested on a PC. Call from one thread.
  */
@@ -37,15 +44,41 @@ public class ElsHighlightLean {
      *  (2^(1/3))^(1/2.2). */
     static final double STEP_GAIN = Math.pow(2.0, 1.0 / 3.0 / 2.2);
 
+    /** The night lift, in thirds of a stop brighter. */
+    public static final int NIGHT_STEPS = 3;
+    /** Lift a scene whose middle (as without the lean) is darker than this... */
+    static final double DARK_MEDIAN = 0.15;
+    /** ... and stop lifting once it is at least this bright. */
+    static final double NIGHT_ENOUGH_MEDIAN = 0.25;
+    /** Lift only if that would clip less than this share (street lamps are allowed to)... */
+    static final double NIGHT_CLIP_LIMIT = 0.03;
+    /** ... and drop it if it clips this much. */
+    static final double NIGHT_CLIP_DROP = 0.05;
+    /** Night lift reasons need to last only this long (dark scenes don't flicker in and out). */
+    static final double NIGHT_PERSIST_SECONDS = 0.5;
+
     private static final int STEP = 4; // sample every 4th pixel in each direction
     private final int[] histogram = new int[256];
     private int steps = 0;
     private double lastChange = Double.NEGATIVE_INFINITY;
     private double moreSince = -1.0, lessSince = -1.0;
     private double lastClipped = 0.0, lastMedian = 0.0;
+    private boolean nightLift = false;
+    private boolean protectHighlights = true;
+    private double liftSince = -1.0, dropSince = -1.0;
+
+    /** Whether to lean darker for highlights (on by default). */
+    public void setProtectHighlights(boolean on) {
+        protectHighlights = on;
+    }
+
+    /** Phase 10: also lean brighter in dark scenes. */
+    public void setNightLift(boolean on) {
+        nightLift = on;
+    }
 
     /** Measures a frame's grey copy taken at time nowSeconds (any origin), and returns the lean to
-     *  use now, in thirds of a stop darker (0 to MAX_STEPS). */
+     *  use now, in thirds of a stop darker (-NIGHT_STEPS, brighter, to MAX_STEPS). */
     public int update(byte[] luma, int width, int height, double nowSeconds) {
         if( luma == null || width <= 0 || height <= 0 || luma.length < width * height )
             return steps;
@@ -68,11 +101,27 @@ public class ElsHighlightLean {
         lastClipped = clipped;
         lastMedian = median;
         boolean contrasty = median >= MIN_MEDIAN && median <= MAX_MEDIAN;
-        boolean more = steps < MAX_STEPS && contrasty && clipped >= CLIPPED_MORE;
-        boolean less = steps > 0 && (!contrasty || clippedBrighter < CLIPPED_LESS);
+        boolean more = protectHighlights && steps >= 0 && steps < MAX_STEPS && contrasty && clipped >= CLIPPED_MORE;
+        boolean less = steps > 0 && (!protectHighlights || !contrasty || clippedBrighter < CLIPPED_LESS);
+        // night lift: straight to NIGHT_STEPS brighter, and straight back
+        // (what would clip NIGHT_STEPS brighter: only where it is lifted from)
+        double clippedLifted = steps > -NIGHT_STEPS ? shareFrom((int)Math.floor(CLIP_LEVEL / Math.pow(STEP_GAIN, NIGHT_STEPS + steps)), count) : clipped;
+        boolean lift = nightLift && steps <= 0 && steps > -NIGHT_STEPS && median < DARK_MEDIAN && clippedLifted < NIGHT_CLIP_LIMIT;
+        boolean drop = steps < 0 && (!nightLift || median >= NIGHT_ENOUGH_MEDIAN || clipped >= NIGHT_CLIP_DROP);
         moreSince = more ? (moreSince < 0.0 ? nowSeconds : moreSince) : -1.0;
         lessSince = less ? (lessSince < 0.0 ? nowSeconds : lessSince) : -1.0;
-        if( nowSeconds - lastChange >= HOLD_SECONDS ) {
+        liftSince = lift ? (liftSince < 0.0 ? nowSeconds : liftSince) : -1.0;
+        dropSince = drop ? (dropSince < 0.0 ? nowSeconds : dropSince) : -1.0;
+        if( drop && nowSeconds - dropSince >= NIGHT_PERSIST_SECONDS ) {
+            // back to the camera's own exposure (no hold: a clipping lift should go at once)
+            steps = 0;
+            changed(nowSeconds);
+        }
+        else if( lift && nowSeconds - liftSince >= NIGHT_PERSIST_SECONDS && nowSeconds - lastChange >= HOLD_SECONDS ) {
+            steps = -NIGHT_STEPS;
+            changed(nowSeconds);
+        }
+        else if( nowSeconds - lastChange >= HOLD_SECONDS ) {
             if( more && nowSeconds - moreSince >= PERSIST_SECONDS ) {
                 steps++;
                 changed(nowSeconds);
@@ -89,6 +138,8 @@ public class ElsHighlightLean {
         lastChange = nowSeconds;
         moreSince = -1.0;
         lessSince = -1.0;
+        liftSince = -1.0;
+        dropSince = -1.0;
     }
 
     private double shareFrom(int level, int count) {

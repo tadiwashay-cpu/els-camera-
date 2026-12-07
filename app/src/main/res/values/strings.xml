@@ -1305,6 +1305,8 @@
     <string name="preference_els_look_preview_summary">In video mode, the camera screen shows the look\'s colours (warmth, tint, saturation, contrast). The brightness adjustments, local tone and noise reduction only show in the video</string>
     <string name="preference_els_highlight_exposure">Keep bright skies</string>
     <string name="preference_els_highlight_exposure_summary">In contrasty scenes, such as a bright sky over a darker street, exposes up to 2/3 of a stop darker so the sky isn\'t blown out, and lifts the rest back up. Not in scenes that are bright or dark all over, nor when you set the exposure yourself. Works with ELS stabilization on</string>
+    <string name="preference_els_night_lift">Brighter night video</string>
+    <string name="preference_els_night_lift_summary">In dark scenes, exposes up to a stop brighter while recording, using more of the sensor\'s gain, unless that would blow out big lights. Brighter, but with more grain. Not when you set the exposure yourself. Works with ELS stabilization on</string>
     <string name="preference_els_local_tone">Local brightness</string>
     <string name="els_ui_switch_failed">Couldn\'t switch, please try again</string>
     <string name="preference_els_diagnostics">Record diagnostics</string>

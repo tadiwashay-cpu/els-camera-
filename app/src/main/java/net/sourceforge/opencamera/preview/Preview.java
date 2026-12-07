@@ -1285,6 +1285,8 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
             els_auto_profile_ms = now;
             net.sourceforge.opencamera.ElsDiagnostics.event("picture profile (auto): " + net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.name(choice)
                     + ", exposure " + camera_controller.captureResultExposureTime() / 1000 + " us, ISO " + camera_controller.captureResultIso());
+            if( !startingRecording ) // (the recording's start message says it then)
+                net.sourceforge.opencamera.ElsIsland.show(getContext(), "Picture profile \u00b7 " + net.sourceforge.opencamera.cameracontroller.ElsAutoProfile.name(choice));
         }
         camera_controller.setTonemapProfile(applicationInterface.getVideoTonemapProfile(), 0.0f, 0.0f);
     }
