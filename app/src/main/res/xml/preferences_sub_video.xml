@@ -71,6 +71,13 @@
         />
 
     <CheckBoxPreference
+        android:key="preference_els_look_preview"
+        android:title="@string/preference_els_look_preview"
+        android:summary="@string/preference_els_look_preview_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
         android:key="preference_els_adaptive_light"
         android:title="@string/preference_els_adaptive_light"
         android:summary="@string/preference_els_adaptive_light_summary"
@@ -81,6 +88,13 @@
         android:key="preference_els_highlights"
         android:title="@string/preference_els_highlights"
         android:summary="@string/preference_els_highlights_summary"
+        android:defaultValue="true"
+        />
+
+    <CheckBoxPreference
+        android:key="preference_els_highlight_exposure"
+        android:title="@string/preference_els_highlight_exposure"
+        android:summary="@string/preference_els_highlight_exposure_summary"
         android:defaultValue="true"
         />
 

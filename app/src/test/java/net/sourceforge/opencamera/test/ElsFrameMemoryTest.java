@@ -13,18 +13,27 @@ public class ElsFrameMemoryTest {
     private static final long REDMI_12C = 2900000000L; // as the 12C reports its RAM
     private static final long PHONE_8GB = 7700000000L;
 
+    private static final long PHONE_4GB = 3700000000L;
+
     @Test
     public void autoFollowsTheRam() {
-        assertEquals(104 * MB, ElsFrameMemory.budget("auto", REDMI_12C));
+        // 3 GB class (the 12C): less, as Android closed the app with 100 MB of frames at 1440p
+        assertEquals(72 * MB, ElsFrameMemory.budget("auto", REDMI_12C));
+        assertEquals(104 * MB, ElsFrameMemory.budget("auto", PHONE_4GB));
         assertEquals(320 * MB, ElsFrameMemory.budget("auto", 8200000000L));
-        assertEquals(104 * MB, ElsFrameMemory.budget("rubbish", REDMI_12C));
+        assertEquals(72 * MB, ElsFrameMemory.budget("rubbish", REDMI_12C));
+        // the longest lookahead at 1080p still fits in the 12C's Auto (no Quality capture there)
+        assertTrue(ElsFrameMemory.need(1920, 1080, 30, ElsFrameMemory.LONGEST_LOOKAHEAD_SECONDS, true) <= 72 * MB);
     }
 
     @Test
     public void choiceIsCappedByTheRam() {
-        // 1 GB on the 12C is allowed (under 45% of its RAM), 2 GB isn't
-        assertEquals(1024 * MB, ElsFrameMemory.budget("1024", REDMI_12C));
-        long capped = ElsFrameMemory.budget("2048", REDMI_12C);
+        // on the 12C at most 128 MB, whatever is chosen
+        assertEquals(128 * MB, ElsFrameMemory.budget("1024", REDMI_12C));
+        assertEquals(128 * MB, ElsFrameMemory.maxBudget(REDMI_12C));
+        // a 4 GB phone: 1 GB is allowed (under 45% of its RAM), 2 GB isn't
+        assertEquals(1024 * MB, ElsFrameMemory.budget("1024", PHONE_4GB));
+        long capped = ElsFrameMemory.budget("2048", PHONE_4GB);
         assertTrue(capped < 2048 * MB && capped >= 1024 * MB);
         // never above 2 GB
         assertEquals(2048 * MB, ElsFrameMemory.budget("2048", 12000000000L));

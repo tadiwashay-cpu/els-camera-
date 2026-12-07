@@ -104,14 +104,33 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     public static final boolean PREF_STEADY_FPS_DEFAULT = true;
     public static final String PREF_NOISE_REDUCTION = "preference_els_noise_reduction";
     public static final boolean PREF_NOISE_REDUCTION_DEFAULT = true;
+    /** Show the colour look on the camera screen in video mode (ElsLookPreview). */
+    public static final String PREF_LOOK_PREVIEW = "preference_els_look_preview";
+    public static final boolean PREF_LOOK_PREVIEW_DEFAULT = true;
+    /** Lean the exposure a little darker in contrasty scenes, to keep highlights (ElsHighlightLean). */
+    public static final String PREF_HIGHLIGHT_EXPOSURE = "preference_els_highlight_exposure";
+    public static final boolean PREF_HIGHLIGHT_EXPOSURE_DEFAULT = true;
     /** Learned: recordings this many pixels or more are made at 24 fps rather than 30, because
      *  this phone couldn't keep up with ELS at 30 there (only sizes above 1080p). */
     public static final String PREF_24FPS_PIXELS = "els_24fps_pixels";
     /** Learned: capture sizes this many pixels or more were too slow for this phone at the
      *  recording's frame rate (see CameraController2). */
     public static final String PREF_SLOW_CAPTURE_PIXELS = "els_slow_capture_pixels";
+    /** Learned: the frame rate this phone managed with ELS at the size in PREF_24FPS_PIXELS. */
+    public static final String PREF_SLOW_SIZE_FPS = "els_slow_size_fps";
     /** Recording sizes up to this many pixels (1080p) are never capped at 24 fps. */
     public static final long MAX_PIXELS_AT_30 = 1920L * 1088L;
+
+    /** Whether recordings of this many pixels proved too slow for this phone with ELS at 30 fps
+     *  (learned, see PREF_24FPS_PIXELS and PREF_SLOW_CAPTURE_PIXELS). Never for 1080p or less. */
+    public static boolean isSlowSize(android.content.SharedPreferences sp, long pixels) {
+        if( pixels <= MAX_PIXELS_AT_30 )
+            return false;
+        // learned from a recording at this size, or from a capture this big being too slow even
+        // for a smaller recording (then a recording this big, captured at its own size, is too)
+        long limit = Math.min(sp.getLong(PREF_24FPS_PIXELS, Long.MAX_VALUE), sp.getLong(PREF_SLOW_CAPTURE_PIXELS, Long.MAX_VALUE));
+        return pixels >= limit;
+    }
     public static final String PREF_STABILIZE = "preference_els_stabilize";
     public static final boolean PREF_STABILIZE_DEFAULT = true;
     public static final String PREF_ROLLING_SHUTTER = "preference_els_rolling_shutter";
@@ -512,6 +531,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private final ElsFrameRateGuard rateGuard = new ElsFrameRateGuard();
     private long cameraFrames = 0; // GL thread
     private volatile int guardLevel = ElsFrameRateGuard.LEVEL_NORMAL;
+    /** Whether guardLevel is known to be needed, not just the slow start (see
+     *  ElsFrameRateGuard.neededLowerLevel). */
+    private volatile boolean guardNeeded = false;
 
     // Phase 9: light
     private final ElsToneAdapter tone = new ElsToneAdapter();
@@ -683,6 +705,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
             params[P_TONE] += STEP_TONE * readStep(prefs, PREF_TONE);
         }
         return params;
+    }
+
+    /** The colour matrix that previews the chosen look on the camera screen (see ElsLookPreview),
+     *  or null if the look doesn't change colours. */
+    public static float[] lookPreviewMatrix(SharedPreferences prefs) {
+        int mode = modeFromPref(prefs.getString(PREF_MODE, PREF_MODE_DEFAULT));
+        // Auto resolves to de-sharpen or off: neither changes colours
+        if( mode == MODE_AUTO || mode == MODE_OFF || mode == MODE_DESHARPEN )
+            return null;
+        float[] p = readParams(prefs, mode);
+        return ElsLookPreview.matrix(p[P_SAT], p[P_VIB], p[P_CONTRAST], p[P_WARM], p[P_TINT], p[P_TONE]);
     }
 
     private static int readStep(SharedPreferences prefs, String key) {
@@ -977,10 +1010,17 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private void checkFrameRate(long processedFrames) {
         long now = System.nanoTime();
         int level = rateGuard.update(cameraFrames, processedFrames, now / 1.0e9);
-        if( level != guardLevel ) {
-            Log.d(TAG, "frame rate guard: level " + guardLevel + " -> " + level + " (camera frames " + cameraFrames + ", processed " + processedFrames + ")");
-            net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + guardLevel + " -> " + level);
+        boolean needed = rateGuard.neededLowerLevel();
+        if( level != guardLevel || needed != guardNeeded ) {
+            if( level != guardLevel ) {
+                Log.d(TAG, "frame rate guard: level " + guardLevel + " -> " + level + " (camera frames " + cameraFrames + ", processed " + processedFrames + ")");
+                net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + guardLevel + " -> " + level
+                        + (level < guardLevel ? " (only the start was slow)" : ""));
+            }
+            if( needed && !guardNeeded )
+                net.sourceforge.opencamera.ElsDiagnostics.event("frame rate guard: level " + level + " is needed");
             guardLevel = level;
+            guardNeeded = needed;
             Runnable listener = guardListener;
             if( listener != null )
                 listener.run();
@@ -1052,7 +1092,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
      *  this recording size, and a smaller one would be smooth. */
     public boolean recordingSizeTooBig() {
         // the first second (starting up) doesn't count
-        if( diagSamples < 6 || guardLevel < ElsFrameRateGuard.LEVEL_LIGHTEST )
+        if( diagSamples < 6 || guardLevel < ElsFrameRateGuard.LEVEL_LIGHTEST || !guardNeeded )
             return false;
         if( inputWidth * (long)inputHeight > width * (long)height )
             return false; // captureTooSlow() handles this
@@ -1119,20 +1159,39 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         });
     }
 
+    // Phase 9 highlight protection (with stabilization only: it measures the analysis's grey copy)
+    private final ElsHighlightLean highlightLean = new ElsHighlightLean(); // analysis thread
+    private volatile boolean highlightLeanOn = false;
+    private volatile int exposureLean = 0;
+    private volatile Runnable exposureLeanListener;
+
+    /** Phase 9 highlight protection: when on, listener is called (on the analysis thread) when
+     *  the exposure lean (getExposureLean) changes. Call before recording starts. */
+    public void setHighlightLean(boolean on, Runnable listener) {
+        exposureLeanListener = listener;
+        highlightLeanOn = on;
+    }
+
+    /** How much darker the camera's exposure should be, in thirds of a stop (0 to
+     *  ElsHighlightLean.MAX_STEPS). */
+    public int getExposureLean() {
+        return exposureLean;
+    }
+
     /** Phase 9 temporal noise reduction (with stabilization only). Call before recording starts. */
     public void setNoiseReduction(boolean on) {
         noiseReduction = on;
     }
 
-    /** Whether the lighter work was needed in this recording. */
+    /** Whether the lighter work was needed in this recording (not just for its slow start). */
     public boolean neededLighter() {
-        return guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTER;
+        return guardNeeded && guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTER;
     }
 
     /** True if this recording couldn't keep up even with lighter work, while capturing bigger
      *  than the recording: later recordings should capture at the recording size. */
     public boolean captureTooSlow() {
-        return guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTEST && inputWidth * inputHeight > width * height;
+        return guardNeeded && guardLevel >= ElsFrameRateGuard.LEVEL_LIGHTEST && inputWidth * inputHeight > width * height;
     }
 
     /** Phase 9 light options. Call before recording starts. */
@@ -1675,6 +1734,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         int error = GLES20.glGetError();
         if( error != GLES20.GL_NO_ERROR )
             throw new RuntimeException("GL error setting up stabilization: " + error);
+        warmUpGl(inW, inH, chromaW, chromaH);
 
         estimator = new ElsMotionEstimator(analysisWidth, analysisHeight, focalNorm);
         lastAnalysedIndex = -1;
@@ -1698,6 +1758,91 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 + (gles3 ? ", async readback" : ", sync readback")
                 + ", focal " + focalNorm + ", crop " + cropZoom + ", rolling shutter " + rollingShutter
                 + ", horizon lock " + (gravity != null ? "up to " + Math.toDegrees(0.5 * warp.maxRoll()) + " deg" : "off"));
+    }
+
+    /** Uses each stored frame and each shader once before recording starts. Drivers allocate a
+     *  texture's memory, and finish a shader for the kind of target it draws to, the first time
+     *  they are used, so otherwise that happens while the first frames of the recording arrive:
+     *  in Redmi 12C logs the first second took up to 94 ms a frame instead of about 15. Only a
+     *  warm-up: a GL error here is logged, never fatal. GL thread. */
+    private void warmUpGl(int inW, int inH, int chromaW, int chromaH) {
+        long start = System.nanoTime();
+        GLES20.glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        for(int i = 0; i < ringFramebuffers.length; i++) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ringFramebuffers[i]);
+            GLES20.glViewport(0, 0, inW, inH);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            if( compact ) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ringChromaFramebuffers[i]);
+                GLES20.glViewport(0, 0, chromaW, chromaH);
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            }
+        }
+        // the copies from the camera, into a stored frame (overwritten by the first real frame)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ringFramebuffers[0]);
+        GLES20.glViewport(0, 0, inW, inH);
+        GLES20.glUseProgram(copyProgram);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture);
+        GLES20.glUniform1i(copyTexLoc, 0);
+        GLES20.glUniformMatrix4fv(copyTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+        drawQuad(copyPositionLoc, copyTexCoordLoc);
+        if( compact ) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ringChromaFramebuffers[0]);
+            GLES20.glViewport(0, 0, chromaW, chromaH);
+            GLES20.glUseProgram(chromaProgram);
+            GLES20.glUniform1i(chromaTexLoc, 0);
+            GLES20.glUniformMatrix4fv(chromaTexMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+            drawQuad(chromaPositionLoc, chromaTexCoordLoc);
+        }
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
+        // the grey copy, and the output shader (into the small grey target: the real one is the
+        // encoder's surface, which must only get real frames)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, analysisFramebuffer);
+        GLES20.glViewport(0, 0, analysisWidth / 4, analysisHeight);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringTextures[0]);
+        GLES20.glUseProgram(analysisProgram);
+        GLES20.glUniform1i(anTexLoc, 0);
+        GLES20.glUniformMatrix4fv(anTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
+        GLES20.glUniformMatrix4fv(anFrameMatrixLoc, 1, false, ENCODER_TEX_MATRIX, 0);
+        GLES20.glUniform2f(anSizeLoc, analysisWidth, analysisHeight);
+        GLES20.glUniform2f(anTapLoc, 0.25f / analysisWidth, 0.25f / analysisHeight);
+        drawQuad(anPositionLoc, anTexCoordLoc);
+        GLES20.glUseProgram(warpProgram);
+        GLES20.glUniform1i(wpTexLoc, 0);
+        if( compact ) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringChromaTextures[0]);
+            GLES20.glUniform1i(wpChromaLoc, 1);
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, gridTexture);
+        GLES20.glUniform1i(wpGridLoc, 2);
+        int next = ringTextures.length > 1 ? 1 : 0;
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringTextures[next]);
+        GLES20.glUniform1i(wpNextLoc, 3);
+        if( compact ) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE4);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ringChromaTextures[next]);
+            GLES20.glUniform1i(wpNextChromaLoc, 4);
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glUniformMatrix4fv(wpTexMatrixLoc, 1, false, IDENTITY_MATRIX, 0);
+        GLES20.glUniform2f(wpTexelLoc, 1.0f / inW, 1.0f / inH);
+        GLES20.glUniform1f(wpTnrLoc, 1.0f);
+        GLES20.glUniform1f(wpLocalLoc, 1.0f);
+        GLES20.glUniform1f(wpGammaLoc, 1.0f);
+        drawQuad(wpPositionLoc, wpTexCoordLoc);
+        GLES20.glUseProgram(0);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glFinish();
+        int error = GLES20.glGetError();
+        // the textures are cleared again by the first real frames: nothing here is recorded
+        Log.d(TAG, "GPU warm-up took " + (System.nanoTime() - start) / 1000000 + " ms" + (error != GLES20.GL_NO_ERROR ? ", GL error " + error : ""));
+        while( error != GLES20.GL_NO_ERROR )
+            error = GLES20.glGetError();
     }
 
     /** Allocates texture (width x height RGBA) and attaches it to framebuffer. */
@@ -1981,6 +2126,18 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
                 tone.measure(luma, analysisWidth, analysisHeight);
             if( localToneOn )
                 localTone.measure(luma, analysisWidth, analysisHeight);
+            if( highlightLeanOn ) {
+                int lean = highlightLean.update(luma, analysisWidth, analysisHeight, System.nanoTime() / 1.0e9);
+                if( lean != exposureLean ) {
+                    net.sourceforge.opencamera.ElsDiagnostics.event(String.format(java.util.Locale.US,
+                            "highlights: exposure %d/3 stop darker (clipped %.1f%%, middle %.2f)",
+                            lean, 100.0 * highlightLean.getLastClipped(), highlightLean.getLastMedian()));
+                    exposureLean = lean;
+                    Runnable listener = exposureLeanListener;
+                    if( listener != null )
+                        listener.run();
+                }
+            }
             result = estimator.estimate(luma);
         }
         catch(RuntimeException e) {

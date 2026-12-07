@@ -40,14 +40,33 @@ public class ElsFrameMemory {
     /** Quality capture is at most this wide (CameraController2.ELS_MAX_CAPTURE_WIDTH). */
     static final int MAX_CAPTURE_WIDTH = 2560;
 
+    /** Phones with less RAM than this (3 GB class, such as the Redmi 12C; 4 GB phones report
+     *  about 3.6 GB or more) get less frame memory. On the 12C, Android closed the app while
+     *  recording 1440p with 100 MB of stored frames, but not with 68 MB: the camera, the
+     *  encoder and the system need the rest. */
+    static final long LOW_RAM_BYTES = 3400L * 1000L * 1000L;
+    /** Auto on a low RAM phone: all of 1080p's longest lookahead (68 MB), and 13 stored
+     *  frames at 1440p. */
+    static final long LOW_RAM_AUTO = 72L * MB;
+    /** The most a low RAM phone may be given. */
+    static final long LOW_RAM_MAX = 128L * MB;
+
+    public static boolean isLowRam(long totalRam) {
+        return totalRam > 0 && totalRam < LOW_RAM_BYTES;
+    }
+
     /** The memory used when the user leaves it on Auto. */
     public static long autoBudget(long totalRam) {
+        if( isLowRam(totalRam) )
+            return LOW_RAM_AUTO;
         long gb = totalRam / (1000L * 1000L * 1000L); // marketed sizes, e.g. 6 GB
         return gb >= 8 ? 320L * MB : gb >= 6 ? 224L * MB : 104L * MB;
     }
 
     /** The most the user may choose on a phone with this much RAM. */
     public static long maxBudget(long totalRam) {
+        if( isLowRam(totalRam) )
+            return LOW_RAM_MAX;
         return Math.max(autoBudget(totalRam), Math.min(MAX_BYTES, (long)(MAX_SHARE_OF_RAM * totalRam)));
     }
 

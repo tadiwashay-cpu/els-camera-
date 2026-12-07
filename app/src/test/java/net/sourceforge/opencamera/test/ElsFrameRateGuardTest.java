@@ -5,6 +5,8 @@ import net.sourceforge.opencamera.cameracontroller.ElsFrameRateGuard;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 /** Tests the frame rate guard that lightens ELS's work on a slow phone. */
 public class ElsFrameRateGuardTest {
@@ -58,11 +60,69 @@ public class ElsFrameRateGuardTest {
         ElsFrameRateGuard guard = new ElsFrameRateGuard();
         double[] time = new double[1];
         long[] counts = new long[2];
-        // slow until the guard lightens the work (which takes effect at once on the phone)
-        run(guard, time, counts, 4.2, 30, 20);
+        run(guard, time, counts, 8, 30, 30);
+        // slow (past the startup) until the guard lightens the work (which takes effect at once
+        // on the phone)
+        run(guard, time, counts, 3.2, 30, 20);
         assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, guard.getLevel());
+        assertTrue(guard.neededLowerLevel());
         // lighter work keeps up: no further step, and no stepping back
         assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 20, 30, 30));
+    }
+
+    @Test
+    public void slowStartupIsTakenBack() {
+        // the Redmi 12C logs at 1080p: about 3 slow seconds at the start of every recording
+        // (shaders, memory, the processors speeding up), then 30 fps with time to spare
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.setExpectedFps(30);
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        run(guard, time, counts, 4.2, 30, 18);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, guard.getLevel());
+        assertFalse(guard.neededLowerLevel()); // not known yet
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, time, counts, 20, 30, 30));
+        assertFalse(guard.neededLowerLevel());
+    }
+
+    @Test
+    public void slowAgainAfterTakingBackIsLearned() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        run(guard, time, counts, 4.2, 30, 18);
+        assertEquals(ElsFrameRateGuard.LEVEL_NORMAL, run(guard, time, counts, 6, 30, 30));
+        // the normal work is too much once running: down again, and this time for good
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 3, 30, 22));
+        assertTrue(guard.neededLowerLevel());
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 20, 30, 30));
+    }
+
+    @Test
+    public void slowStartupThatNeverKeepsUpWellIsDecided() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        run(guard, time, counts, 4.2, 30, 18);
+        // just keeping up (94%), never well: stays lighter, and after a while that is known
+        run(guard, time, counts, 4, 30, 28.2);
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, guard.getLevel());
+        assertFalse(guard.neededLowerLevel());
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 10, 30, 28.2));
+        assertTrue(guard.neededLowerLevel());
+        // too late to go back now
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 10, 30, 30));
+    }
+
+    @Test
+    public void slowStartupGoesBackOnlyToTheStartLevel() {
+        ElsFrameRateGuard guard = new ElsFrameRateGuard();
+        guard.startAt(ElsFrameRateGuard.LEVEL_LIGHTER);
+        double[] time = new double[1];
+        long[] counts = new long[2];
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTEST, run(guard, time, counts, 4.2, 30, 18));
+        assertEquals(ElsFrameRateGuard.LEVEL_LIGHTER, run(guard, time, counts, 20, 30, 30));
+        assertFalse(guard.neededLowerLevel());
     }
 
     @Test

@@ -1862,6 +1862,23 @@ public class DrawPreview {
     /** ELS: with stabilization on, either marks the part of the preview that will be recorded
      *  (the rest is the margin for corrections), or zooms the preview in to show only that part.
      */
+    private long els_look_checked_ms;
+    private float [] els_look_matrix;
+
+    /** ELS Phase 3: the chosen look on the camera screen in video mode (read from the settings
+     *  twice a second, so a change in any of its menus shows soon). */
+    private void updateElsLookPreview() {
+        long now = System.currentTimeMillis();
+        if( now - els_look_checked_ms >= 500 || now < els_look_checked_ms ) {
+            els_look_checked_ms = now;
+            els_look_matrix = sharedPreferences.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_LOOK_PREVIEW,
+                    net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_LOOK_PREVIEW_DEFAULT)
+                    ? net.sourceforge.opencamera.cameracontroller.ElsRenderer.lookPreviewMatrix(sharedPreferences) : null;
+        }
+        Preview preview = main_activity.getPreview();
+        preview.setElsLookMatrix(preview.isVideo() ? els_look_matrix : null);
+    }
+
     private void drawElsCropGuide(Canvas canvas) {
         Preview preview = main_activity.getPreview();
         double zoom = elsCropZoom(canvas, preview);
@@ -3147,6 +3164,12 @@ public class DrawPreview {
 
         drawCropGuides(canvas);
 
+        try {
+            updateElsLookPreview();
+        }
+        catch(RuntimeException e) {
+            Log.e(TAG, "ELS look preview failed: " + e);
+        }
         try {
             drawElsCropGuide(canvas);
         }

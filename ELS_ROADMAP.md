@@ -9,13 +9,13 @@ Working notes for ELS Camera (built on Open Camera, GPL v3+). The full plan is t
 |---|-------|--------|
 | 1 | Setup: source in repo, Build APK workflow | Done |
 | 2 | Capability report (Settings > ELS capability report) | Done, run on Redmi 12C |
-| 3 | Image quality: sharpening off, noise reduction, colour presets | Done except live preview of the look |
+| 3 | Image quality: sharpening off, noise reduction, colour presets | Done, with a live preview of the look's colours |
 | 4 | Full resolution: 2K in, 1080p out, Quality/Performance switch, HUD | Done: 29.4 fps at 2K, 30 fps Performance on the 12C |
 | 5 | Stabilization core: frame analysis, rotation estimate, smoothing, GPU warp | Done: very good on the 12C, 27+ fps at 2K (after the readback fix, phone at 22% battery) |
 | 6 | Rolling-shutter mesh warp and horizon lock | Done: wobble gone on the 12C |
 | 7 | Walk, Pan, Super Steady and Lock on point modes | Done, tested on the 12C |
 | 8 | Polish: thermal tuning, Auto mode (post-record pass not needed) | Done, needs testing on the 12C |
-| 9 | Light and colour engine: low-cost iPhone-style processing (plan below) | Last phase |
+| 9 | Light and colour engine: low-cost iPhone-style processing (plan below) | Done except the experimental and optional items (see the end of the Phase 9 notes) |
 
 ## Phase 4 notes
 
@@ -216,7 +216,7 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
 - Simplify the UI: hide options that ELS doesn't need. (The new look is done, see below;
   trimming the settings list is still to do.)
 
-## Phase 9 notes (light and colour engine, in progress)
+## Phase 9 notes (light and colour engine)
 
 Step 1 done (Dec 2026), each with its own setting in Settings > Video:
 - Adaptive brightness (ElsToneAdapter, JVM-tested in ElsToneTest): each analysed grey copy gives
@@ -388,7 +388,52 @@ Changes:
   maximum width, centred, on wide screens; the sheet's height follows the screen; side
   insets (cutouts, navigation bar) are respected.
 
-Next: a 12C log with 1440p (now 24 fps) and 1080p; then the remaining Phase 9 items.
+Correction: the 24 fps change can't switch on for the 12C. Its exposure ranges are [10,10],
+[15,15], [15,20], [20,20], [5,30] and [30,30]: none ends at 24, so the camera can't be held at
+24. (The Pad and phones with a 24 range do get it.) Also, 2304x1296 isn't one of the 12C's
+sizes (its 16:9 sizes are 3840x2160, 2560x1440, 1920x1088/1080 and 1280x720); making it would
+mean capturing 1440p, which is the part that is too slow, or scaling 1080p up, which adds no
+detail. So 1920x1080 at 30 fps is the 12C's best size with ELS.
+
+Fifth round (Dec 2026, after "the 12C still crashes"):
+- Memory: phones under about 3.4 GB of RAM (3 GB class, like the 12C) get at most 72 MB of
+  stored frames on Auto and 128 MB at most if chosen; Android killed the app at 1440p with 100
+  MB, not with 68 MB. Settings > Video > ELS memory recommends Auto on such phones.
+- Every 12C recording was slow for its first 3-4 s (GPU up to 94 ms a frame, analysis 45 ms),
+  then fine. The frame rate guard took that as "this phone is slow" and saved it, so every later
+  1080p recording started lighter, with noise reduction and sharpening off. Now:
+  - a GPU warm-up before recording uses every stored frame and every shader once (drivers set
+    them up on first use);
+  - a step down in the first 6 s is taken back, once, if the phone then keeps up well for 3 s;
+  - only a step down after the startup, or one still needed 12 s in, is saved for later
+    recordings ("frame rate guard: level N is needed" in the log). The saved setting has a new
+    name, so phones learn it again. Capture-too-slow and the 24 fps size are judged the same way.
+- Sizes this phone proved too slow for, when the camera can't be held at 24 fps (the 12C at
+  1440p): the resolution menu shows SLOW, and recording at one says so at the start ("too slow
+  for ELS at this size (about N fps): 1920x1080 is smooth").
+- Phase 9 highlight protection (Settings > Video > Keep bright skies, on by default, with ELS
+  stabilization): ElsHighlightLean, tested in ElsHighlightLeanTest. When at least 2% of the grey
+  copy is clipped while its middle (as it would be without the lean) is between 0.15 and 0.6,
+  the exposure compensation goes a third of a stop darker, at most two thirds; it comes back a
+  step once one step brighter would clip under 0.4%. A reason must last 1 s and changes are at
+  least 2.5 s apart, so it doesn't flicker; the adaptive light lifts the middle back up. Not in
+  scenes bright or dark all over, never when the user set exposure compensation, manual ISO or
+  locked exposure; back to normal when the recording ends. Each change is in the log.
+- Phase 3 live preview of the look (Settings > Video > Preview the look, on by default): in video
+  mode the camera screen gets the look as a colour matrix (ElsLookPreview, tested in
+  ElsLookPreviewTest): warmth, tint, saturation with an average vibrance, contrast with the tone
+  curve's mid slope. What depends on the picture (adaptive light, local tone, skin and sky,
+  roll-off, sharpening, noise reduction) only shows in the video.
+
+Not done, honestly:
+- EDR exposure fusion (HDR video): needs alternate short and long exposures, which halves the
+  frame rate unless the sensor gives 60 fps at the capture size. The 12C's exposure ranges stop
+  at 30, so on the 12C it would mean 15 fps video: not worth it. Left for a phone with 60 fps.
+- ColorChecker calibration: needs a physical 24-patch chart filmed on the phone.
+- Trimming the settings list (Simplify the UI) is still to do.
+
+Next: a 12C log at 1080p from this build: the start should no longer step down for good, and
+noise reduction should stay on if the phone keeps up with it.
 
 ## Phase 9 plan: light and colour engine (last phase)
 

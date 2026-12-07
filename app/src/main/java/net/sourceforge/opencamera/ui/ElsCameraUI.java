@@ -1602,19 +1602,22 @@ public class ElsCameraUI {
         int selected = shown.indexOf(current);
         String [] arr = new String[labels.size()];
         for(int i = 0; i < arr.length; i++) {
-            String shown_fps = fps;
+            String shown_fps = fps + "FPS";
             if( "default".equals(fps_pref) ) {
-                // sizes this phone records at 24 fps with ELS (see Preview.elsRecordsAt24())
+                // sizes this phone records at 24 fps with ELS (see Preview.elsRecordsAt24()), or
+                // that proved too slow for it with ELS
                 try {
                     android.media.CamcorderProfile profile = preview.getCamcorderProfile(shown.get(i));
                     if( preview.elsRecordsAt24(profile.videoFrameWidth, profile.videoFrameHeight) )
-                        shown_fps = "24";
+                        shown_fps = "24FPS";
+                    else if( preview.elsTooSlowAt(profile.videoFrameWidth, profile.videoFrameHeight) )
+                        shown_fps = "SLOW";
                 }
                 catch(RuntimeException e) {
                     // keep the normal rate
                 }
             }
-            arr[i] = labels.get(i) + "\n" + shown_fps + "FPS";
+            arr[i] = labels.get(i) + "\n" + shown_fps;
         }
         menu_panel.addView(pillChooser(arr, selected, new Pick() {
             @Override

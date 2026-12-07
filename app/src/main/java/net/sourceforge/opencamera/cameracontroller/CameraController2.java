@@ -285,8 +285,9 @@ public class CameraController2 extends CameraController {
     private static final int ELS_MAX_CAPTURE_WIDTH = 2560;
     /** Capture sizes with this many pixels or more were too slow for the phone (see ElsFrameRateGuard). */
     private static final String ELS_SLOW_CAPTURE_PREF = ElsRenderer.PREF_SLOW_CAPTURE_PIXELS;
-    /** Recordings capturing this many pixels or more start with the lighter work. */
-    private static final String ELS_LIGHTER_PREF = "els_lighter_capture_pixels";
+    /** Recordings capturing this many pixels or more start with the lighter work. (A new name:
+     *  the first one was also set by the slow start of a recording, and is ignored.) */
+    private static final String ELS_LIGHTER_PREF = "els_lighter_capture_pixels_v2";
     private static final float ELS_MAX_CAPTURE_SCALE = 1.5f;
     // ELS: {requested, reported} edge (sharpening) mode from the latest capture result that had
     // both, or null if none yet; lets us tell whether the camera honours EDGE_MODE_OFF
@@ -1480,6 +1481,16 @@ public class CameraController2 extends CameraController {
         stopElsThermalListener();
         if( renderer != null ) {
             renderer.setGuardListener(null);
+            renderer.setHighlightLean(false, null);
+            if( camera_settings.els_exposure_lean != 0 ) {
+                // back to the camera's own exposure (the session is closed: used by the next one)
+                try {
+                    setElsExposureLean(0, false);
+                }
+                catch(RuntimeException e) {
+                    Log.e(TAG, "failed to reset the exposure lean: " + e);
+                }
+            }
             if( saveElsGuardFindings(renderer) )
                 showElsToast("ELS will use a lighter capture size so videos keep a smooth frame rate");
             else if( renderer.recordingSizeTooBig() ) {
@@ -1504,6 +1515,48 @@ public class CameraController2 extends CameraController {
         }
     }
 
+    /** ELS Phase 9 highlight protection: sets the camera's exposure to the renderer's lean, on
+     *  the main thread (where exposure is changed) if the renderer is still in use. Any thread. */
+    private void applyElsExposureLean(final ElsRenderer renderer) {
+        if( !(context instanceof Activity) )
+            return;
+        ((Activity)context).runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if( els_renderer != renderer || previewBuilder == null || camera_settings.ae_lock )
+                    return; // (exposure locked by the user: leave it)
+                setElsExposureLean(renderer.getExposureLean(), true);
+            }
+        });
+    }
+
+    /** Leans the exposure thirds of a stop darker (0 for none) while the user's own exposure
+     *  compensation is 0; applied now if apply, else with the next request. */
+    private void setElsExposureLean(int thirds, boolean apply) {
+        int value = 0;
+        if( thirds > 0 ) {
+            android.util.Rational step = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+            Range<Integer> range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+            if( step == null || range == null || step.floatValue() <= 0.0f )
+                return;
+            value = Math.max(range.getLower(), -Math.round(thirds / 3.0f / step.floatValue()));
+        }
+        if( value == camera_settings.els_exposure_lean )
+            return;
+        camera_settings.els_exposure_lean = value;
+        if( value != 0 )
+            camera_settings.has_ae_exposure_compensation = true; // so it is set (0 is the camera's default)
+        CaptureRequest.Builder builder = previewBuilder;
+        if( builder != null && camera_settings.setExposureCompensation(builder) && apply ) {
+            try {
+                setRepeatingRequest();
+            }
+            catch(CameraAccessException | IllegalStateException e) {
+                Log.e(TAG, "failed to set the exposure lean: " + e);
+            }
+        }
+    }
+
     /** ELS: saves what the frame rate guard found, for later recordings. Called when it changes
      *  level (so it is kept even if the app is killed mid-recording) and at the end. Returns true
      *  if this recording's capture size was too slow. Any thread.
@@ -1520,7 +1573,8 @@ public class CameraController2 extends CameraController {
                 && recording_pixels < sp.getLong(ElsRenderer.PREF_24FPS_PIXELS, Long.MAX_VALUE) ) {
             // this phone couldn't keep up with ELS at 30 fps at this size: record it at 24 from now on
             Log.d(TAG, "ELS recording " + renderer.getWidth() + "x" + renderer.getHeight() + " too slow at 30 fps: 24 fps from now on");
-            sp.edit().putLong(ElsRenderer.PREF_24FPS_PIXELS, recording_pixels).apply();
+            sp.edit().putLong(ElsRenderer.PREF_24FPS_PIXELS, recording_pixels)
+                    .putFloat(ElsRenderer.PREF_SLOW_SIZE_FPS, renderer.getAverageFps()).apply();
             net.sourceforge.opencamera.ElsDiagnostics.event("ELS: " + renderer.getWidth() + "x" + renderer.getHeight()
                     + " couldn't keep up at 30 fps, this size and bigger will record at 24 fps");
         }
@@ -1634,6 +1688,7 @@ public class CameraController2 extends CameraController {
         boolean want_local_tone;
         boolean want_skin_sky;
         boolean want_noise_reduction;
+        boolean want_highlight_exposure;
         ElsStabilizeMode stabilize_mode;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -1651,6 +1706,7 @@ public class CameraController2 extends CameraController {
             want_local_tone = prefs.getBoolean(ElsRenderer.PREF_LOCAL_TONE, ElsRenderer.PREF_LOCAL_TONE_DEFAULT);
             want_skin_sky = prefs.getBoolean(ElsRenderer.PREF_SKIN_SKY, ElsRenderer.PREF_SKIN_SKY_DEFAULT);
             want_noise_reduction = prefs.getBoolean(ElsRenderer.PREF_NOISE_REDUCTION, ElsRenderer.PREF_NOISE_REDUCTION_DEFAULT);
+            want_highlight_exposure = prefs.getBoolean(ElsRenderer.PREF_HIGHLIGHT_EXPOSURE, ElsRenderer.PREF_HIGHLIGHT_EXPOSURE_DEFAULT);
             stabilize_mode = ElsStabilizeMode.get(ElsStabilizeMode.fromPref(prefs.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT)));
         }
         catch(RuntimeException e) {
@@ -1753,6 +1809,15 @@ public class CameraController2 extends CameraController {
                 saveElsGuardFindings(guarded);
             }
         });
+        if( stabilizing && want_highlight_exposure && !camera_settings.has_iso && camera_settings.ae_exposure_compensation == 0 ) {
+            // Phase 9 highlight protection: only while the exposure is the camera's own
+            renderer.setHighlightLean(true, new Runnable() {
+                @Override
+                public void run() {
+                    applyElsExposureLean(guarded);
+                }
+            });
+        }
         if( stabilizing ) {
             startElsThermalListener(renderer);
             // for Settings > Video > ELS memory, and the low memory warning
@@ -1786,6 +1851,17 @@ public class CameraController2 extends CameraController {
         if( capture_size != null )
             message.append(capture_size.getWidth()).append("x").append(capture_size.getHeight()).append(" \u2192 ");
         message.append(renderer.getWidth()).append("x").append(renderer.getHeight()).append(")");
+        if( stabilizing && target_fps > 25 && !hasElsFpsRangeTo(24) ) {
+            SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(context);
+            if( ElsRenderer.isSlowSize(sp, renderer.getWidth() * (long)renderer.getHeight()) ) {
+                // this phone proved too slow for this size, and its camera can't be fixed at 24
+                // fps instead: it records, but drops frames. Say so, every time
+                float managed = sp.getFloat(ElsRenderer.PREF_SLOW_SIZE_FPS, 0.0f);
+                message.append(". This phone is too slow for ELS at this size").append(managed > 0.0f
+                        ? String.format(java.util.Locale.US, " (about %.0f fps)", managed) : "")
+                        .append(": 1920x1080 is smooth");
+            }
+        }
         showElsToast(message.toString());
         return renderer.getInputSurface();
     }
@@ -4937,7 +5013,10 @@ public class CameraController2 extends CameraController {
     public int getExposureCompensation() {
         if( previewBuilder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION) == null )
             return 0;
-        return previewBuilder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
+        int value = previewBuilder.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION);
+        if( camera_settings.els_exposure_lean != 0 && value == camera_settings.els_exposure_lean && camera_settings.ae_exposure_compensation == 0 )
+            return 0; // ELS's highlight protection, not the user's
+        return value;
     }
 
     @Override

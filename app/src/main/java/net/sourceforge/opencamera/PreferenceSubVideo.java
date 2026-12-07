@@ -344,6 +344,8 @@ public class PreferenceSubVideo extends PreferenceSubScreen {
         }
         if( best < 0 )
             best = values.size() - 1; // as much as this phone allows
+        if( ElsFrameMemory.isLowRam(total) )
+            best = 0; // a 3 GB phone: more than Auto risks Android closing the app mid-recording
         entries.set(best, entries.get(best) + " " + getString(R.string.preference_els_frame_memory_best));
         final int best_index = best;
 

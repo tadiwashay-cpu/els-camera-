@@ -1255,6 +1255,24 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
     /** ELS: zooms the preview in to show only the part of the camera's view that stabilization
      *  will record (1 to show all of it). Called from drawing, so the change is posted.
      */
+    private float [] els_look_matrix; // the colour matrix on the preview, or null
+
+    /** ELS Phase 3: shows a colour look on the camera screen, as a colour matrix (see
+     *  ElsLookPreview), or none if null. Only with the TextureView (camera2). Main thread. */
+    public void setElsLookMatrix(float [] matrix) {
+        if( !(cameraSurface.getView() instanceof android.view.TextureView) )
+            return;
+        if( java.util.Arrays.equals(matrix, els_look_matrix) )
+            return;
+        els_look_matrix = matrix == null ? null : matrix.clone();
+        android.graphics.Paint paint = null;
+        if( matrix != null ) {
+            paint = new android.graphics.Paint();
+            paint.setColorFilter(new android.graphics.ColorMatrixColorFilter(matrix));
+        }
+        ((android.view.TextureView)cameraSurface.getView()).setLayerPaint(paint);
+    }
+
     public void setElsPreviewZoom(float zoom) {
         if( !using_android_l || zoom < 1.0f || Float.isNaN(zoom) )
             zoom = 1.0f;
@@ -5008,20 +5026,22 @@ public class Preview implements SurfaceHolder.Callback, TextureView.SurfaceTextu
      *  at exactly 24.
      */
     public boolean elsRecordsAt24(int width, int height) {
+        return elsSlowSize(width, height) && chooseRangeTo(camera_controller.getSupportedPreviewFpsRange(), 24000) != null;
+    }
+
+    /** ELS: true if this phone proved too slow for stabilized video at this size, and can't fix
+     *  its camera at 24 fps instead (see elsRecordsAt24()): it will record, but drop frames. */
+    public boolean elsTooSlowAt(int width, int height) {
+        return elsSlowSize(width, height) && chooseRangeTo(camera_controller.getSupportedPreviewFpsRange(), 24000) == null;
+    }
+
+    private boolean elsSlowSize(int width, int height) {
         if( !using_android_l || camera_controller == null || width <= 0 || height <= 0 )
             return false;
-        if( width * (long)height <= net.sourceforge.opencamera.cameracontroller.ElsRenderer.MAX_PIXELS_AT_30 )
-            return false;
         android.content.SharedPreferences sp = android.preference.PreferenceManager.getDefaultSharedPreferences(getContext());
-        // learned from a recording at this size, or from a capture this big being too slow even
-        // for a smaller recording (then a recording this big, captured at its own size, is too)
-        long limit = Math.min(sp.getLong(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_24FPS_PIXELS, Long.MAX_VALUE),
-                sp.getLong(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_SLOW_CAPTURE_PIXELS, Long.MAX_VALUE));
-        if( width * (long)height < limit )
+        if( !net.sourceforge.opencamera.cameracontroller.ElsRenderer.isSlowSize(sp, width * (long)height) )
             return false;
-        if( !sp.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT) )
-            return false;
-        return chooseRangeTo(camera_controller.getSupportedPreviewFpsRange(), 24000) != null;
+        return sp.getBoolean(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE, net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_STABILIZE_DEFAULT);
     }
 
     /** ELS: the frame rate range that tops out at exactly fps (in thousandths), the steadiest
