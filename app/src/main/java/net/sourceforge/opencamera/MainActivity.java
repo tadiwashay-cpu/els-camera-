@@ -976,6 +976,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
         if( MyDebug.LOG )
             Log.d(TAG, "supports_camera2? " + supports_camera2);
 
+        // ELS: the settings hidden from the settings pages go back to their defaults, once
+        ElsSettingsTrim.resetOnce(PreferenceManager.getDefaultSharedPreferences(this));
+
         // ELS: Camera2 API is the default. Move existing installs over once, so the user doesn't
         // have to change it by hand; after that, their own choice in Settings is kept.
         if( supports_camera2 ) {

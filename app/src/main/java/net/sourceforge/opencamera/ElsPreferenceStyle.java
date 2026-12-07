@@ -28,6 +28,7 @@ public class ElsPreferenceStyle {
     public static void apply(final PreferenceFragment fragment, View view) {
         PreferenceScreen screen = fragment.getPreferenceScreen();
         if( screen != null ) {
+            ElsSettingsTrim.hide(screen); // settings ELS doesn't need
             styleGroup(screen);
         }
 

@@ -220,8 +220,10 @@ Pipeline per frame, all in the GPU stage (ElsRenderer) during recording:
   diagnostics log is sent on the next launch, plus a "Send this log" button. No videos,
   location or accounts; a random tester ID. Destination: Sentry (open-source SDK, groups and
   counts problems) or a Google Form into a Sheet. Needs the user's Sentry DSN.
-- Simplify the UI: hide options that ELS doesn't need. (The new look is done, see below;
-  trimming the settings list is still to do.)
+- Simplify the UI: hide options that ELS doesn't need. Done (Dec 2026): ElsSettingsTrim hides
+  24 Open Camera settings (online help, colour effects, the camera's own stabilization,
+  sharpening and noise reduction, video restarts, subtitles, force 4K, debugging and camera
+  screen extras); they go back to their defaults once. Photo settings are left as they are.
 
 ## Phase 9 notes (light and colour engine)
 
@@ -437,7 +439,6 @@ Not done, honestly:
   frame rate unless the sensor gives 60 fps at the capture size. The 12C's exposure ranges stop
   at 30, so on the 12C it would mean 15 fps video: not worth it. Left for a phone with 60 fps.
 - ColorChecker calibration: needs a physical 24-patch chart filmed on the phone.
-- Trimming the settings list (Simplify the UI) is still to do.
 
 Sixth set of 12C logs (build els.35, at night):
 - No low-memory kill, even at 1440p (121 MB of frames, 35 s). 1440p still averaged 23.8 fps.
