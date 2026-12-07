@@ -488,6 +488,33 @@ about 10 s and stay on if the phone keeps up.
 - Not done: a 3-frame noise reduction (previous and next frame) to clean up the lifted grain.
   First a 12C log needs to show the 2-frame one is affordable at 1080p.
 
+## Next fix (requested Dec 2026): check each feature against the phone's hardware
+
+Before turning a feature on, check that this phone can run it, and limit phones far below the
+need:
+- Read once and save: RAM, GPU (OpenGL ES 3.x), camera hardware level (LEGACY/LIMITED/FULL),
+  fps ranges (24, 20-20, 15-15), Android version (Low Light Boost needs 15), thermal headroom.
+- Measure once: GPU and analysis time per frame at each size (a short benchmark at first run).
+- Per feature (stabilization, noise reduction, local tone, Quality capture, sizes above 1080p,
+  night options): available, limited (e.g. lighter work, 1080p only), or off, with the reason
+  shown in Settings instead of finding out mid-recording.
+- Phones far below the need: ELS colour only, or plain recording, with a one-time pill saying why.
+
+## Ideas taken from LMC 8.4 (ideas only, not its code)
+
+LMC is a port of Google Camera, which is closed source, so its code can't go into a GPL app.
+What it does can be done our way. Cost on the 12C:
+- Stronger shadow lift at night in the tone curve (GCam's bright look): nearly free, in the
+  shader ELS already runs.
+- Night frame rate: record dark scenes at 20 fps (the 12C has a 20-20 range), so each frame
+  can be exposed for 1/20 s instead of 1/30 s, about 0.6 of a stop brighter with less gain.
+  Lighter for the phone (fewer frames), but less smooth motion. An option, not the default.
+- Gain before brightening afterwards (done: the night lift).
+- Merging frames to remove grain (HDR+/Night Sight's idea): ELS's 2-frame noise reduction is
+  the cheap version; more frames cost GPU time and memory the 12C may not have.
+- Not suitable: Night Sight's long multi-frame photo capture, learned white balance (machine
+  learning), per-phone config files (tuning for other sensors).
+
 ## Phase 9 plan: light and colour engine (last phase)
 
 Goal: the iPhone look's main ingredients at a cost the Helio G85 can afford in real time.
