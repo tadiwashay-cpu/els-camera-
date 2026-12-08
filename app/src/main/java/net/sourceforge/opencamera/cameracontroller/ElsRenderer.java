@@ -1044,7 +1044,7 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
 
     // diagnostics: one line a second while recording, and a summary at the end (GL thread)
     private long diagLastNs = 0, diagLastCamera = 0, diagSamples = 0;
-    private double diagFpsSum = 0, diagFirstFps = 0;
+    private double diagFpsSum = 0, diagFirstFps = 0, diagCameraFpsSum = 0, diagFirstCameraFps = 0;
     private float diagMinFps = Float.MAX_VALUE, diagMinCameraFps = Float.MAX_VALUE, diagMaxGpuMs = 0, diagMaxAnalysisMs = 0;
     private int diagMaxLoad = 0;
 
@@ -1064,9 +1064,12 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         float gpu = meter.getProcessMs();
         float analysis = stabilizing ? getAnalysisMs() : -1.0f;
         diagSamples++;
-        if( diagSamples == 1 )
+        if( diagSamples == 1 ) {
             diagFirstFps = fps;
+            diagFirstCameraFps = camera_fps;
+        }
         diagFpsSum += fps;
+        diagCameraFpsSum += camera_fps;
         diagMinFps = Math.min(diagMinFps, fps);
         diagMinCameraFps = Math.min(diagMinCameraFps, camera_fps);
         diagMaxGpuMs = Math.max(diagMaxGpuMs, gpu);
@@ -1111,7 +1114,27 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         if( inputWidth * (long)inputHeight > width * (long)height )
             return false; // captureTooSlow() handles this
         double target = 1.0e9 / nominalIntervalNs;
-        return (diagFpsSum - diagFirstFps) / (diagSamples - 1) < 0.85 * target;
+        if( (diagCameraFpsSum - diagFirstCameraFps) / (diagSamples - 1) < 0.85 * target )
+            return false; // the camera itself was slow (low light, Android short of memory): not ELS
+        return getSteadyFps() < 0.85 * target;
+    }
+
+    /** The average output frame rate after the first second (0 if not measured). */
+    public float getSteadyFps() {
+        return diagSamples < 2 ? 0.0f : (float)((diagFpsSum - diagFirstFps) / (diagSamples - 1));
+    }
+
+    /** True if this recording was long enough to tell and, after the first second, nearly kept
+     *  its frame rate. */
+    public boolean recordingKeptUp() {
+        return diagSamples >= 10 && getSteadyFps() >= 0.88 * (1.0e9 / nominalIntervalNs);
+    }
+
+    /** For MODE_DESHARPEN when the camera isn't sharpening (EDGE_MODE_OFF): halo removal only,
+     *  hardly any softening, so the video keeps its detail. */
+    public static void forUnsharpenedCamera(float[] params) {
+        if( params != null && params.length == N_PARAMS )
+            params[P_SOFTEN] = Math.min(params[P_SOFTEN], 0.08f);
     }
 
     /** The recording's frame rate (from the camera's settings). */
@@ -1723,8 +1746,9 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
         }
 
         // the small grey copy: four grey pixels per RGBA pixel
-        analysisWidth = ANALYSIS_WIDTH;
-        analysisHeight = Math.max(64, (int)Math.round(ANALYSIS_WIDTH * (double)inH / inW) & ~1);
+        // the same number of pixels (640x360) whatever the shape, so 4:3 costs no more than 16:9
+        analysisWidth = Math.min(ANALYSIS_WIDTH, (int)Math.round(Math.sqrt(ANALYSIS_WIDTH * 360.0 * inW / inH)) & ~3);
+        analysisHeight = Math.max(64, (int)Math.round(analysisWidth * (double)inH / inW) & ~1);
         int[] ids = new int[1];
         GLES20.glGenTextures(1, ids, 0);
         analysisTexture = ids[0];

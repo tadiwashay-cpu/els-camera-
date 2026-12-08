@@ -520,6 +520,18 @@ Quality capture never goes above 1440p's pixels (it would pick 2560x1920 for 192
 Plan: if the 12C records these smoothly, 1440p stops being offered on the 12C and phones like
 it (to decide from the logs).
 
+Ninth set of 12C logs (build els.48, 1920x1440 4:3 by day): 30 s held about 28 fps (27.4 after
+the first second), camera 28-30, analysis about 40-45 ms, about 2 frames dropped a second. The
+user rated 4:3 and the wide size as good. Changes from them:
+- The "too slow at this size (about 23 fps)" note came from one recording spoiled by Android
+  closing the app for memory just before. A slow size is now only learned when the camera
+  itself kept its frame rate, and forgotten once a whole recording at it keeps up (>= 88%).
+- The tracking copy is the same number of pixels whatever the shape (552x414 for 4:3, was
+  640x480): about a quarter less analysis work at 4:3.
+- Video looked sharper than photos (bright/dark outlines on edges). With de-sharpen (or Auto) the
+  recording now asks the camera for no sharpening at all (EDGE_MODE_OFF, when it offers it); the
+  halo removal stays, the softening drops to 0.08. The log says what the camera really used.
+
 Eighth set of 12C logs (build els.45, night then morning):
 - Night: the lift worked: exposure one stop brighter on top of the user's +2, white point lift
   1.0 (the most), middle of the picture 0.04 before.
