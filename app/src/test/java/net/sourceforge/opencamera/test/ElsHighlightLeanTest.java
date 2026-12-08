@@ -132,4 +132,16 @@ public class ElsHighlightLeanTest {
         double[] t2 = new double[1];
         assertEquals(0, run(lit, t2, 5, 20, 0.6, 0.01));
     }
+
+    @Test
+    public void brightDayLeansDarkerWhenTheUserBrightenedTheExposure() {
+        // a sunny wall, bright all over and clipping (the 12C's day clip with +2 left on)
+        ElsHighlightLean own = new ElsHighlightLean();
+        double[] time = new double[1];
+        assertEquals(0, run(own, time, 5, 60, 3.0, 0.5));
+        ElsHighlightLean brightened = new ElsHighlightLean();
+        brightened.setUserBrightened(true);
+        double[] t2 = new double[1];
+        assertEquals(ElsHighlightLean.MAX_STEPS, run(brightened, t2, 5, 60, 3.0, 0.5));
+    }
 }

@@ -1181,6 +1181,13 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** As setHighlightLean(on, listener), with the Phase 10 night lift (leaning brighter in dark
      *  scenes) if night. */
     public void setHighlightLean(boolean highlights, boolean night, Runnable listener) {
+        setHighlightLean(highlights, night, false, listener);
+    }
+
+    /** As above; userBrightened if the user's own exposure compensation is above 0 (then scenes
+     *  bright all over that clip are leaned darker too). */
+    public void setHighlightLean(boolean highlights, boolean night, boolean userBrightened, Runnable listener) {
+        highlightLean.setUserBrightened(userBrightened);
         exposureLeanListener = listener;
         highlightLean.setProtectHighlights(highlights);
         highlightLean.setNightLift(night);

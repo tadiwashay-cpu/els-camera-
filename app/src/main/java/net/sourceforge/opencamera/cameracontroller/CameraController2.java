@@ -1861,15 +1861,17 @@ public class CameraController2 extends CameraController {
                 saveElsGuardFindings(guarded);
             }
         });
-        // keep skies only while the exposure is the camera's own; the night lift also adds to the
-        // user's own exposure compensation (people brighten night scenes themselves)
-        final boolean lean_skies = want_highlight_exposure && camera_settings.ae_exposure_compensation == 0;
+        // both add to the user's own exposure compensation. Keep skies doesn't add to a darker
+        // setting (the user wants it darker already); with a brighter one (often set for night
+        // and left on in daylight) it also leans scenes bright all over that clip
+        final boolean lean_skies = want_highlight_exposure && camera_settings.ae_exposure_compensation >= 0;
+        final boolean user_brightened = camera_settings.ae_exposure_compensation > 0;
         net.sourceforge.opencamera.ElsDiagnostics.event("exposure lean: keep skies " + lean_skies + ", night lift " + want_night_lift
                 + ", exposure compensation " + camera_settings.ae_exposure_compensation
                 + (!stabilizing ? ", off (needs stabilization)" : camera_settings.has_iso ? ", off (manual ISO)" : ""));
         if( stabilizing && (lean_skies || want_night_lift) && !camera_settings.has_iso ) {
             // Phase 9 highlight protection and Phase 10 night lift
-            renderer.setHighlightLean(lean_skies, want_night_lift, new Runnable() {
+            renderer.setHighlightLean(lean_skies, want_night_lift, user_brightened, new Runnable() {
                 @Override
                 public void run() {
                     applyElsExposureLean(guarded);

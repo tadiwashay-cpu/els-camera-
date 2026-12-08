@@ -65,11 +65,18 @@ public class ElsHighlightLean {
     private double lastClipped = 0.0, lastMedian = 0.0;
     private boolean nightLift = false;
     private boolean protectHighlights = true;
+    private boolean userBrightened = false;
     private double liftSince = -1.0, dropSince = -1.0;
 
     /** Whether to lean darker for highlights (on by default). */
     public void setProtectHighlights(boolean on) {
         protectHighlights = on;
+    }
+
+    /** The user has set the exposure brighter themselves (e.g. for night, then forgot it in
+     *  daylight): then a scene bright all over that clips is leaned darker too. */
+    public void setUserBrightened(boolean on) {
+        userBrightened = on;
     }
 
     /** Phase 10: also lean brighter in dark scenes. */
@@ -100,7 +107,7 @@ public class ElsHighlightLean {
         double median = Math.min(1.0, median(count) * Math.pow(STEP_GAIN, steps));
         lastClipped = clipped;
         lastMedian = median;
-        boolean contrasty = median >= MIN_MEDIAN && median <= MAX_MEDIAN;
+        boolean contrasty = median >= MIN_MEDIAN && (median <= MAX_MEDIAN || userBrightened);
         boolean more = protectHighlights && steps >= 0 && steps < MAX_STEPS && contrasty && clipped >= CLIPPED_MORE;
         boolean less = steps > 0 && (!protectHighlights || !contrasty || clippedBrighter < CLIPPED_LESS);
         // night lift: straight to NIGHT_STEPS brighter, and straight back

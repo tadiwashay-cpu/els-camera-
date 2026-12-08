@@ -505,6 +505,15 @@ Seventh set of 12C logs (build els.42, at night, picture profile Auto):
   most twice), so a clip like it comes out at about 66.
 - 1080p held 28.6-29.6 fps; no low-memory close with the 72 MB cap.
 
+Eighth set of 12C logs (build els.45, night then morning):
+- Night: the lift worked: exposure one stop brighter on top of the user's +2, white point lift
+  1.0 (the most), middle of the picture 0.04 before.
+- Morning (sun): the +2 left on from the night blew out a sunny wall (up to 42% clipped) and
+  skin. Keep skies was off because compensation wasn't 0. Now it works with a brighter user
+  compensation, and then also leans scenes bright all over that clip.
+- One low-memory close while recording at night with 72 MB (22:12): still to watch.
+- The morning recordings were slow from the start (camera 12-24 fps, analysis up to 127 ms).
+
 Original request:
 
 Before turning a feature on, check that this phone can run it, and limit phones far below the
