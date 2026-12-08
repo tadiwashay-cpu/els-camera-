@@ -1449,7 +1449,7 @@ public class ElsCameraUI {
         for(int i = 0; i < labels.length; i++) {
             final int index = i;
             boolean on = i == selected;
-            TextView t = label(labels[i], 12, true, on ? Color.BLACK : Color.WHITE);
+            TextView t = label(labels[i], labels.length > 4 ? 11 : 12, true, on ? Color.BLACK : Color.WHITE);
             t.setGravity(Gravity.CENTER);
             t.setLineSpacing(dp(1), 1.0f);
             t.setBackground(on ? round(GOLD, dp(22)) : null);
@@ -1498,6 +1498,30 @@ public class ElsCameraUI {
         catch(RuntimeException e) {
             return description;
         }
+    }
+
+    /** The width and height in a size description ("1920x1440 ..."), or null. */
+    private static int [] sizeOf(String description) {
+        try {
+            String size = description.split(" ")[0];
+            int x = size.indexOf('x');
+            return new int[]{Integer.parseInt(size.substring(0, x)), Integer.parseInt(size.substring(x + 1))};
+        }
+        catch(RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** A short name for a size's shape: "4:3", "1:1", "WIDE" (wider than 16:9) or "TALL". */
+    private static String shapeName(int w, int h) {
+        double r = Math.max(w, h) / (double)Math.min(w, h);
+        if( Math.abs(r - 4.0 / 3.0) < 0.02 )
+            return "4:3";
+        if( Math.abs(r - 1.0) < 0.02 )
+            return "1:1";
+        if( Math.abs(r - 3.0 / 2.0) < 0.02 )
+            return "3:2";
+        return r > 16.0 / 9.0 ? "WIDE" : "";
     }
 
     /** Whether a size description ("1920x1080 ...") is 16:9. */
@@ -1597,6 +1621,30 @@ public class ElsCameraUI {
         }
         Collections.reverse(shown);
         Collections.reverse(labels);
+        // ELS: the sizes between 1080p and 1440p of other shapes (e.g. 1920x1440 4:3 and
+        // 2480x1080 on the Redmi 12C): more detail than 1080p for less work than 1440p
+        for(String q : qualities) {
+            String description = preview.getCamcorderProfileDescriptionShort(q);
+            int [] size = sizeOf(description);
+            if( size == null || isWide(description) )
+                continue;
+            long pixels = size[0] * (long)size[1];
+            if( pixels <= 1920L * 1088L || pixels >= 2560L * 1440L )
+                continue;
+            String l = resolutionLabel(description) + " " + shapeName(size[0], size[1]);
+            if( labels.contains(l) )
+                continue;
+            // in order of size among the others
+            int at = 0;
+            while( at < shown.size() ) {
+                int [] other = sizeOf(preview.getCamcorderProfileDescriptionShort(shown.get(at)));
+                if( other != null && other[0] * (long)other[1] > pixels )
+                    break;
+                at++;
+            }
+            shown.add(at, q);
+            labels.add(at, l);
+        }
         String fps = "default".equals(fps_pref) ? "30" : fps_pref;
         String current = preview.getVideoQualityHander().getCurrentVideoQuality();
         int selected = shown.indexOf(current);
@@ -1617,7 +1665,12 @@ public class ElsCameraUI {
                     // keep the normal rate
                 }
             }
-            arr[i] = labels.get(i) + "\n" + shown_fps;
+            String l = labels.get(i);
+            int space = l.indexOf(' ');
+            if( space > 0 ) // another shape: "1440P" over "4:3 30" (the pills are narrow)
+                arr[i] = l.substring(0, space) + "\n" + l.substring(space + 1) + " " + shown_fps.replace("FPS", "");
+            else
+                arr[i] = l + "\n" + shown_fps;
         }
         menu_panel.addView(pillChooser(arr, selected, new Pick() {
             @Override

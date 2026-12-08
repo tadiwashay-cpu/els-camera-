@@ -1977,6 +1977,7 @@ public class CameraController2 extends CameraController {
         if( sizes == null )
             return null;
         long too_slow = PreferenceManager.getDefaultSharedPreferences(context).getLong(ELS_SLOW_CAPTURE_PREF, Long.MAX_VALUE);
+        final boolean low_ram = ElsFrameMemory.isLowRam(ElsFrameMemory.totalRam(context));
         android.util.Size best = null;
         android.util.Size enough = null; // the smallest size with room for the stabilization crop
         for(android.util.Size size : sizes) {
@@ -1985,6 +1986,8 @@ public class CameraController2 extends CameraController {
                 continue;
             if( w * (long)h >= too_slow )
                 continue; // this phone couldn't keep up at this size
+            if( low_ram && w * (long)h > 2560L * 1440L )
+                continue; // a 3 GB phone: never more than 1440p's pixels (2560x1920 for 1920x1440 4:3 is too much)
             if( w > ELS_MAX_CAPTURE_WIDTH || w > ELS_MAX_CAPTURE_SCALE * output_width )
                 continue;
             if( Math.abs(w * (long)output_height - h * (long)output_width) > 0.01 * w * output_height )

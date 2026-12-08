@@ -514,6 +514,12 @@ skies, night lift, warmth/tint/saturation/tone, and the video picture profiles (
 Default). What was learned about slow sizes is cleared, so 1440p is measured afresh. The code
 is all still there: set COLOUR_LOOKS to true to bring it back.
 
+In-between sizes (Dec 2026): the camera screen's resolution menu also offers the sizes between
+1080p and 1440p of other shapes (on the 12C: 1920x1440 4:3 and 2480x1080 wide). On 3 GB phones
+Quality capture never goes above 1440p's pixels (it would pick 2560x1920 for 1920x1440).
+Plan: if the 12C records these smoothly, 1440p stops being offered on the 12C and phones like
+it (to decide from the logs).
+
 Eighth set of 12C logs (build els.45, night then morning):
 - Night: the lift worked: exposure one stop brighter on top of the user's +2, white point lift
   1.0 (the most), middle of the picture 0.04 before.
