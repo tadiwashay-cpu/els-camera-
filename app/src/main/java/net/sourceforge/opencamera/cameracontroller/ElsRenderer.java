@@ -680,7 +680,15 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     private long lastOutputTimestamp = 0;
 
     /** Converts the value stored in the preference to a mode. */
+    /** The colour looks (Signature, Natural, Vivid, Soft) and the light and colour engine
+     *  (adaptive light, soft highlights, local tone, skin and sky, noise reduction, exposure lean,
+     *  night lift, look preview). Off for now (Dec 2026): the user wants to test plain video with
+     *  only the de-sharpen, at 1440p. The code stays; set true to bring them back. */
+    public static final boolean COLOUR_LOOKS = false;
+
     public static int modeFromPref(String value) {
+        if( !COLOUR_LOOKS && ("natural".equals(value) || "vivid".equals(value) || "soft".equals(value) || "signature".equals(value)) )
+            return MODE_DESHARPEN; // a look chosen before: keep its de-sharpening only
         if( "natural".equals(value) )
             return MODE_NATURAL;
         else if( "vivid".equals(value) )

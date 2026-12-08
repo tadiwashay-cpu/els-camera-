@@ -1108,19 +1108,11 @@
     <string-array name="preference_els_mode_entries">
         <item>Auto: de-sharpen only if the camera can\'t switch sharpening off</item>
         <item>Off</item>
-        <item>Signature: warm, bright, crisp texture, smooth skin</item>
-        <item>Natural: less harsh, gentle colour</item>
-        <item>Vivid: richer colour</item>
-        <item>Soft: strongest softening</item>
-        <item>De-sharpen only: no colour change</item>
+        <item>De-sharpen: always remove the camera\'s harsh sharpening, no colour change</item>
     </string-array>
     <string-array name="preference_els_mode_values">
         <item>auto</item>
         <item>off</item>
-        <item>signature</item>
-        <item>natural</item>
-        <item>vivid</item>
-        <item>soft</item>
         <item>desharpen</item>
     </string-array>
 
@@ -1186,11 +1178,7 @@
     <string-array name="preference_els_mode_short_entries">
         <item>Auto</item>
         <item>Off</item>
-        <item>Signature</item>
-        <item>Natural</item>
-        <item>Vivid</item>
-        <item>Soft</item>
-        <item>De-sharpen only</item>
+        <item>De-sharpen</item>
     </string-array>
 
     <!-- ELS: adjustments on top of the chosen ELS look (phase 3) -->

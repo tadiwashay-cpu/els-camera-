@@ -505,6 +505,15 @@ Seventh set of 12C logs (build els.42, at night, picture profile Auto):
   most twice), so a clip like it comes out at about 66.
 - 1080p held 28.6-29.6 fps; no low-memory close with the 72 MB cap.
 
+Stripped back (Dec 2026, the user's request): the colour looks and the whole light and colour
+engine are off (ElsRenderer.COLOUR_LOOKS = false), to test plain video at 1440p. Left: ELS
+stabilization (with rolling shutter and horizon) and the look setting reduced to Auto / Off /
+De-sharpen. Off and hidden: Signature/Natural/Vivid/Soft, look preview, adaptive light (and
+the white point lift), soft highlights, local tone, skin and sky, ELS noise reduction, keep
+skies, night lift, warmth/tint/saturation/tone, and the video picture profiles (back to
+Default). What was learned about slow sizes is cleared, so 1440p is measured afresh. The code
+is all still there: set COLOUR_LOOKS to true to bring it back.
+
 Eighth set of 12C logs (build els.45, night then morning):
 - Night: the lift worked: exposure one stop brighter on top of the user's +2, white point lift
   1.0 (the most), middle of the picture 0.04 before.

@@ -1734,6 +1734,16 @@ public class CameraController2 extends CameraController {
             want_noise_reduction = prefs.getBoolean(ElsRenderer.PREF_NOISE_REDUCTION, ElsRenderer.PREF_NOISE_REDUCTION_DEFAULT);
             want_highlight_exposure = prefs.getBoolean(ElsRenderer.PREF_HIGHLIGHT_EXPOSURE, ElsRenderer.PREF_HIGHLIGHT_EXPOSURE_DEFAULT);
             want_night_lift = prefs.getBoolean(ElsRenderer.PREF_NIGHT_LIFT, ElsRenderer.PREF_NIGHT_LIFT_DEFAULT);
+            if( !ElsRenderer.COLOUR_LOOKS ) {
+                // the light and colour engine is off for now: plain video, de-sharpened only
+                want_adaptive_light = false;
+                want_highlights = false;
+                want_local_tone = false;
+                want_skin_sky = false;
+                want_noise_reduction = false;
+                want_highlight_exposure = false;
+                want_night_lift = false;
+            }
             stabilize_mode = ElsStabilizeMode.get(ElsStabilizeMode.fromPref(prefs.getString(ElsStabilizeMode.PREF, ElsStabilizeMode.PREF_DEFAULT)));
         }
         catch(RuntimeException e) {

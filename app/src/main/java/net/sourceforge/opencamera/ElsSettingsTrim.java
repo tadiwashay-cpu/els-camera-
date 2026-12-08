@@ -53,11 +53,52 @@ public class ElsSettingsTrim {
             "preference_show_whats_new"
     ));
 
+    /** While the colour looks and the light and colour engine are off
+     *  (ElsRenderer.COLOUR_LOOKS), their settings and the video picture profiles (grading) are
+     *  hidden too, and once go back to their defaults (picture profile Default). */
+    static final Set<String> HIDDEN_WITHOUT_LOOKS = new HashSet<>(Arrays.asList(
+            "preference_els_look_preview",
+            "preference_els_adaptive_light",
+            "preference_els_highlights",
+            "preference_els_highlight_exposure",
+            "preference_els_night_lift",
+            "preference_els_local_tone",
+            "preference_els_noise_reduction",
+            "preference_els_skin_sky",
+            "preference_els_warmth",
+            "preference_els_tint",
+            "preference_els_saturation",
+            "preference_els_tone",
+            "preference_video_log",
+            "preference_video_profile_gamma"
+    ));
+    private static final String LOOKS_DONE_PREF = "els_settings_trim_looks_v1";
+
+    private static boolean hidden(String key) {
+        return HIDDEN.contains(key) || (!net.sourceforge.opencamera.cameracontroller.ElsRenderer.COLOUR_LOOKS && HIDDEN_WITHOUT_LOOKS.contains(key));
+    }
+
     private ElsSettingsTrim() {
     }
 
     /** Once: the hidden settings go back to their defaults. */
     public static void resetOnce(SharedPreferences prefs) {
+        if( !net.sourceforge.opencamera.cameracontroller.ElsRenderer.COLOUR_LOOKS && !prefs.getBoolean(LOOKS_DONE_PREF, false) ) {
+            SharedPreferences.Editor editor = prefs.edit();
+            for(String key : HIDDEN_WITHOUT_LOOKS)
+                editor.remove(key);
+            // a colour look chosen before becomes the de-sharpen it included
+            String mode = prefs.getString(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_MODE, "auto");
+            if( !"auto".equals(mode) && !"off".equals(mode) && !"desharpen".equals(mode) )
+                editor.putString(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_MODE, "desharpen");
+            // what was learned about slow sizes was with the engine's work: learn again without it
+            editor.remove(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_24FPS_PIXELS);
+            editor.remove(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_SLOW_CAPTURE_PIXELS);
+            editor.remove(net.sourceforge.opencamera.cameracontroller.ElsRenderer.PREF_SLOW_SIZE_FPS);
+            editor.remove("els_lighter_capture_pixels_v3");
+            editor.putBoolean(LOOKS_DONE_PREF, true);
+            editor.apply();
+        }
         if( prefs.getBoolean(DONE_PREF, false) )
             return;
         SharedPreferences.Editor editor = prefs.edit();
@@ -73,7 +114,7 @@ public class ElsSettingsTrim {
             return;
         for(int i = group.getPreferenceCount() - 1; i >= 0; i--) {
             Preference pref = group.getPreference(i);
-            if( pref.getKey() != null && HIDDEN.contains(pref.getKey()) ) {
+            if( pref.getKey() != null && hidden(pref.getKey()) ) {
                 group.removePreference(pref);
             }
             else if( pref instanceof PreferenceCategory ) {
