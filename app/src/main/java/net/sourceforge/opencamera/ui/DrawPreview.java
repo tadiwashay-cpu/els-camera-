@@ -542,7 +542,9 @@ public class DrawPreview {
     public void updateThumbnail(Bitmap thumbnail, boolean is_video, boolean want_thumbnail_animation) {
         if( MyDebug.LOG )
             Log.d(TAG, "updateThumbnail");
-        if( want_thumbnail_animation && applicationInterface.getThumbnailAnimationPref() ) {
+        // ELS: not for videos: the camera screen fills a ring around the gallery button instead
+        // (this animation flew to where the old, hidden, gallery button is)
+        if( want_thumbnail_animation && !is_video && applicationInterface.getThumbnailAnimationPref() ) {
             if( MyDebug.LOG )
                 Log.d(TAG, "thumbnail_anim started");
             thumbnail_anim = true;

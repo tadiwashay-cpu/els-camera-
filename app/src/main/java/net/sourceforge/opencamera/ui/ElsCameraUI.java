@@ -2,6 +2,9 @@ package net.sourceforge.opencamera.ui;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
+import android.content.res.ColorStateList;
+import android.view.animation.DecelerateInterpolator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -32,6 +35,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import androidx.activity.OnBackPressedCallback;
@@ -111,6 +115,13 @@ public class ElsCameraUI {
     private View rec_dot;
     private TextView rec_time;
     private ImageView menu_button;
+    private ImageView sharp_button; // video: opens the sharpness slider
+    private LinearLayout sharp_panel; // the sharpness slider, over the zoom pills
+    private TextView sharp_label;
+    private SeekBar sharp_bar;
+    private boolean sharp_open;
+    private SaveRing save_ring; // around the gallery button while a video is saved
+    private boolean was_recording;
     private LinearLayout stability;
     private LinearLayout stability_bars_row;
     private final View [] stability_bars = new View[5];
@@ -294,6 +305,8 @@ public class ElsCameraUI {
             public void handleOnBackPressed() {
                 if( sheet_open )
                     closeSheet();
+                else if( sharp_open )
+                    setSharpnessOpen(false);
                 else if( menu_open )
                     closeMenu();
                 else if( more_open )
@@ -306,7 +319,7 @@ public class ElsCameraUI {
 
     private void updateBackCallback() {
         if( back_callback != null )
-            back_callback.setEnabled(sheet_open || menu_open || more_open);
+            back_callback.setEnabled(sheet_open || sharp_open || menu_open || more_open);
     }
 
     public void onResume() {
@@ -444,6 +457,176 @@ public class ElsCameraUI {
             }
         });
         top_bar.addView(menu_button, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.CENTER_VERTICAL));
+
+        sharp_button = circleIcon(R.drawable.els_ic_sharpness, 44, 12, Color.TRANSPARENT);
+        sharp_button.setContentDescription(str(R.string.els_ui_sharpness));
+        sharp_button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setSharpnessOpen(!sharp_open);
+            }
+        });
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END | Gravity.CENTER_VERTICAL);
+        slp.rightMargin = dp(46);
+        top_bar.addView(sharp_button, slp);
+    }
+
+    /** The sharpness slider: shown over the zoom pills when the sharpness button is pressed. */
+    private void buildSharpnessPanel() {
+        sharp_panel = new LinearLayout(main_activity);
+        sharp_panel.setOrientation(LinearLayout.VERTICAL);
+        sharp_panel.setPadding(dp(16), dp(10), dp(16), dp(6));
+        sharp_panel.setBackground(round(0x99000000, dp(18)));
+        sharp_panel.setClickable(true); // taps on it don't focus the camera below
+        sharp_label = label("", 12, true, GOLD);
+        sharp_label.setLetterSpacing(0.04f);
+        sharp_label.setGravity(Gravity.CENTER);
+        sharp_panel.addView(sharp_label, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sharp_bar = new SeekBar(main_activity);
+        sharp_bar.setMax(ElsRenderer.SHARPNESS_MAX);
+        sharp_bar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+        sharp_bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x66FFFFFF));
+        sharp_bar.setThumbTintList(ColorStateList.valueOf(GOLD));
+        sharp_bar.setContentDescription(str(R.string.els_ui_sharpness));
+        sharp_bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean from_user) {
+                if( !from_user )
+                    return;
+                prefs().edit().putInt(ElsRenderer.PREF_SHARPNESS, progress).apply();
+                updateSharpnessLabel(progress);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar bar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar bar) {
+            }
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+        sharp_panel.addView(sharp_bar, blp);
+        sharp_panel.setVisibility(View.GONE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER_HORIZONTAL;
+        lp.bottomMargin = dp(10);
+        bottom.addView(sharp_panel, lp);
+    }
+
+    private void updateSharpnessLabel(int level) {
+        sharp_label.setText((str(R.string.els_ui_sharpness) + "  " + level + " · " + ElsRenderer.sharpnessName(level)).toUpperCase(Locale.getDefault()));
+    }
+
+    private void setSharpnessOpen(boolean open) {
+        sharp_open = open;
+        updateBackCallback();
+        if( open ) {
+            int level = ElsRenderer.sharpnessFromPrefs(prefs());
+            sharp_bar.setProgress(level);
+            updateSharpnessLabel(level);
+        }
+        show(sharp_panel, open);
+        if( sharp_button != null ) {
+            if( open )
+                sharp_button.setColorFilter(GOLD, PorterDuff.Mode.SRC_IN);
+            else
+                sharp_button.clearColorFilter();
+        }
+    }
+
+    /** A ring around the gallery button that fills while a video is being saved. */
+    static class SaveRing extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF oval = new RectF();
+        private final float stroke, outset;
+        private float progress;
+        private boolean running;
+        private ValueAnimator anim;
+        private final Runnable timeout = new Runnable() {
+            @Override
+            public void run() {
+                finish();
+            }
+        };
+
+        SaveRing(Context context, float stroke, float outset) {
+            super(context);
+            this.stroke = stroke;
+            this.outset = outset;
+            track.setStyle(Paint.Style.STROKE);
+            track.setStrokeWidth(stroke);
+            track.setColor(0x40FFFFFF);
+            arc.setStyle(Paint.Style.STROKE);
+            arc.setStrokeWidth(stroke);
+            arc.setStrokeCap(Paint.Cap.ROUND);
+            arc.setColor(GOLD);
+            setAlpha(0.0f);
+        }
+
+        /** Starts filling towards nearly full (the real end comes with finish()). */
+        void start() {
+            running = true;
+            removeCallbacks(timeout);
+            if( anim != null )
+                anim.cancel();
+            animate().cancel();
+            progress = 0.0f;
+            setAlpha(1.0f);
+            anim = ValueAnimator.ofFloat(0.0f, 0.9f);
+            anim.setDuration(2500);
+            anim.setInterpolator(new DecelerateInterpolator(1.5f));
+            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator a) {
+                    progress = (Float)a.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            anim.start();
+            postDelayed(timeout, 8000); // never left spinning
+        }
+
+        boolean isRunning() {
+            return running;
+        }
+
+        /** Completes the ring, then fades it out. */
+        void finish() {
+            if( !running )
+                return;
+            running = false;
+            removeCallbacks(timeout);
+            if( anim != null )
+                anim.cancel();
+            anim = ValueAnimator.ofFloat(progress, 1.0f);
+            anim.setDuration(250);
+            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator a) {
+                    progress = (Float)a.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            anim.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator a) {
+                    animate().alpha(0.0f).setDuration(300).start();
+                }
+            });
+            anim.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if( getAlpha() <= 0.0f )
+                return;
+            float half = stroke / 2.0f;
+            oval.set(-outset + half, -outset + half, getWidth() + outset - half, getHeight() + outset - half);
+            canvas.drawOval(oval, track);
+            canvas.drawArc(oval, -90.0f, 360.0f * progress, false, arc);
+        }
     }
 
     private void buildStabilityMeter() {
@@ -499,6 +682,7 @@ public class ElsCameraUI {
         LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         zlp.gravity = Gravity.CENTER_HORIZONTAL;
         zlp.bottomMargin = dp(10);
+        buildSharpnessPanel();
         bottom.addView(zoom_row, zlp);
 
         // Video / Photo / Pro / More, over the bottom of the preview
@@ -540,6 +724,12 @@ public class ElsCameraUI {
         });
         thumb.setClipToOutline(true);
         thumb_frame.addView(thumb, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // drawn over the frame's border (the padding), so let it draw there
+        thumb_frame.setClipChildren(false);
+        thumb_frame.setClipToPadding(false);
+        save_ring = new SaveRing(main_activity, dp(3), dp(2));
+        save_ring.setContentDescription(str(R.string.els_ui_saving_video));
+        thumb_frame.addView(save_ring, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         thumb_frame.setClickable(true);
         thumb_frame.setContentDescription(str(R.string.gallery));
         thumb_frame.setOnClickListener(new View.OnClickListener() {
@@ -663,6 +853,12 @@ public class ElsCameraUI {
         refreshFlash(preview);
         refreshPill(preview, video, recording);
         show(menu_button, !recording);
+        show(sharp_button, video && !recording);
+        if( sharp_open && (!video || recording || more_open || menu_open) )
+            setSharpnessOpen(false);
+        if( was_recording && !recording && save_ring != null )
+            save_ring.start(); // a video is being saved: fill the ring until its thumbnail arrives
+        was_recording = recording;
         refreshStability(preview, recording);
         refreshZoom(preview);
         refreshModes(video, recording);
@@ -1132,6 +1328,8 @@ public class ElsCameraUI {
                 bitmap = ((BitmapDrawable)d).getBitmap();
         }
         if( bitmap != last_thumb || thumb.getDrawable() == null ) {
+            if( bitmap != last_thumb && bitmap != null && save_ring.isRunning() )
+                save_ring.finish(); // the saved video's thumbnail is here
             last_thumb = bitmap;
             if( bitmap != null ) {
                 thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -1986,49 +2184,7 @@ public class ElsCameraUI {
         // --- colour and detail
         sectionTitle(main_activity.getString(R.string.els_ui_section_colour));
         c = card();
-        // ELS: the colour looks are off for now (ElsRenderer.COLOUR_LOOKS): only de-sharpening
-        final String [] look_values = {"auto", "desharpen", "off"};
-        String [] look_labels = {
-                main_activity.getString(R.string.els_ui_look_auto),
-                main_activity.getString(R.string.els_ui_look_desharpen), main_activity.getString(R.string.els_ui_off)};
-        String look = sp.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT);
-        LinearLayout look_row = rowWithLabel(c, main_activity.getString(R.string.els_ui_look), main_activity.getString(R.string.els_ui_look_desc));
-        look_row.setOrientation(LinearLayout.VERTICAL);
-        look_row.setGravity(Gravity.START);
-        HorizontalScrollView look_scroll = new HorizontalScrollView(main_activity);
-        look_scroll.setHorizontalScrollBarEnabled(false);
-        look_scroll.addView(segmented(look_labels, indexOf(look_values, look), new Pick() {
-            @Override
-            public void pick(int index) {
-                sp.edit().putString(ElsRenderer.PREF_MODE, look_values[index]).apply();
-            }
-        }));
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        llp.topMargin = dp(10);
-        look_row.addView(look_scroll, llp);
-        divider(c);
-
-        // sharpening: unset means the ELS default (off for video)
-        final String [] sharp_values = {null, "off", CameraController.EDGE_MODE_DEFAULT};
-        String sharp = sp.contains(PreferenceKeys.EdgeModePreferenceKey) ? sp.getString(PreferenceKeys.EdgeModePreferenceKey, null) : null;
-        int sharp_index = sharp == null ? 0 : "off".equals(sharp) ? 1 : 2;
-        row = rowWithLabel(c, main_activity.getString(R.string.els_ui_sharpening), main_activity.getString(R.string.els_ui_sharpening_desc));
-        row.addView(segmented(new String[]{main_activity.getString(R.string.els_ui_look_auto), main_activity.getString(R.string.els_ui_off), main_activity.getString(R.string.els_ui_on)}, sharp_index, new Pick() {
-            @Override
-            public void pick(int index) {
-                if( blockedWhileRecording(recording) )
-                    return;
-                SharedPreferences.Editor e = sp.edit();
-                if( sharp_values[index] == null )
-                    e.remove(PreferenceKeys.EdgeModePreferenceKey);
-                else
-                    e.putString(PreferenceKeys.EdgeModePreferenceKey, sharp_values[index]);
-                e.apply();
-                sheet_needs_reopen = true;
-            }
-        }));
-        divider(c);
-
+        // look and sharpening: the sharpness slider on the camera screen (the button at the top)
         final String [] nr_values = {CameraController.NOISE_REDUCTION_MODE_DEFAULT, "off", "fast", "high_quality"};
         String nr = sp.getString(PreferenceKeys.CameraNoiseReductionModePreferenceKey, CameraController.NOISE_REDUCTION_MODE_DEFAULT);
         row = rowWithLabel(c, main_activity.getString(R.string.els_ui_noise), null);

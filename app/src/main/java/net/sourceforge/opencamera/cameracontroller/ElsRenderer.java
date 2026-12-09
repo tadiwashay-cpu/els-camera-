@@ -1127,14 +1127,64 @@ public class ElsRenderer implements SurfaceTexture.OnFrameAvailableListener {
     /** True if this recording was long enough to tell and, after the first second, nearly kept
      *  its frame rate. */
     public boolean recordingKeptUp() {
-        return diagSamples >= 10 && getSteadyFps() >= 0.88 * (1.0e9 / nominalIntervalNs);
+        if( diagSamples < 10 )
+            return false;
+        float steady = getSteadyFps();
+        float camera = (float)((diagCameraFpsSum - diagFirstCameraFps) / (diagSamples - 1));
+        // its frame rate, or whatever the camera gave it (a slow camera isn't ELS being slow)
+        return steady >= 0.88 * (1.0e9 / nominalIntervalNs) || steady >= 0.95f * camera;
     }
 
-    /** For MODE_DESHARPEN when the camera isn't sharpening (EDGE_MODE_OFF): halo removal only,
-     *  hardly any softening, so the video keeps its detail. */
-    public static void forUnsharpenedCamera(float[] params) {
-        if( params != null && params.length == N_PARAMS )
-            params[P_SOFTEN] = Math.min(params[P_SOFTEN], 0.08f);
+    /** The video sharpness slider on the camera screen: 0 (softest) to SHARPNESS_MAX (the
+     *  phone's own strongest sharpening). */
+    public static final String PREF_SHARPNESS = "preference_els_sharpness";
+    public static final int SHARPNESS_MAX = 10;
+    /** Natural: no sharpening and no softening, like the photos. */
+    public static final int SHARPNESS_DEFAULT = 2;
+
+    public static int sharpnessFromPrefs(android.content.SharedPreferences sp) {
+        try {
+            return Math.max(0, Math.min(SHARPNESS_MAX, sp.getInt(PREF_SHARPNESS, SHARPNESS_DEFAULT)));
+        }
+        catch(ClassCastException e) {
+            return SHARPNESS_DEFAULT;
+        }
+    }
+
+    /** Short description of a sharpness level, for the slider and the log. */
+    public static String sharpnessName(int level) {
+        if( level <= 0 )
+            return "none";
+        if( level == 1 )
+            return "soft";
+        if( level == SHARPNESS_NATURAL )
+            return "natural";
+        if( level >= SHARPNESS_MAX )
+            return "phone's maximum";
+        return "+" + (level - SHARPNESS_NATURAL);
+    }
+    private static final int SHARPNESS_NATURAL = SHARPNESS_DEFAULT;
+
+    /** Sets params (from MODE_DESHARPEN) for a sharpness level below SHARPNESS_MAX (the camera's
+     *  own sharpening is asked to be off for those). 0-2: the camera's halos taken out, then
+     *  softened less and less; 3-9: ELS's texture-only sharpening (ElsSharpen), stronger at each
+     *  step. cameraOff: whether the camera is known (or expected) to obey "no sharpening"; if it
+     *  still sharpens, a little more softening makes up for it.
+     */
+    public static void applySharpness(float[] params, int level, boolean cameraOff) {
+        if( params == null || params.length != N_PARAMS )
+            return;
+        level = Math.max(0, Math.min(SHARPNESS_MAX - 1, level));
+        params[P_DERING] = 1.0f;
+        float extra = cameraOff ? 0.0f : 0.15f;
+        if( level <= SHARPNESS_NATURAL ) {
+            params[P_SOFTEN] = 0.15f * (SHARPNESS_NATURAL - level) + extra;
+            params[P_SHARPEN] = 0.0f;
+        }
+        else {
+            params[P_SOFTEN] = extra * 0.5f;
+            params[P_SHARPEN] = 0.15f * (level - SHARPNESS_NATURAL);
+        }
     }
 
     /** The recording's frame rate (from the camera's settings). */

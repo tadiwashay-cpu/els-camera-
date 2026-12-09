@@ -3881,8 +3881,9 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             //setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE); // testing for devices with unusual sensor orientation (e.g., Nexus 5X)
         }
         else {
-            // allow orientation to change for camera, even if user has locked orientation
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+            // ELS: the camera screen stays upright (it doesn't turn with the phone); videos and
+            // photos still come out the right way up, from the orientation sensor
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         }
         if( preview != null ) {
             // also need to call preview.setCameraDisplayOrientation, as this handles if the user switched from portrait to reverse landscape whilst in settings/etc
@@ -3974,8 +3975,8 @@ public class MainActivity extends AppCompatActivity implements PreferenceFragmen
             setRecentsScreenshotEnabled(true);
         }
 
-        // allow screen rotation
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        // ELS: settings stay upright too
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
 
         // revert to standard screen blank behaviour
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

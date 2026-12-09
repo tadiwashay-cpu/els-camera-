@@ -532,6 +532,23 @@ user rated 4:3 and the wide size as good. Changes from them:
   recording now asks the camera for no sharpening at all (EDGE_MODE_OFF, when it offers it); the
   halo removal stays, the softening drops to 0.08. The log says what the camera really used.
 
+Tenth set of 12C logs (build els.49, 1920x1440, Super Steady): 38 s at about 26 fps after the
+start, the camera itself dipping to 19-22 fps with analysis spikes to 124 ms. No "camera
+sharpening" line appeared, so it's not known yet whether the 12C obeys EDGE_MODE_OFF: the log
+now says once a recording what was asked, what the camera lists and what it reported.
+User requests from them (done):
+- A sharpness slider: a button in the top bar (video) opens it over the zoom pills. 0 none
+  (halos out, softened), 1 soft, 2 natural (default, like photos), 3-9 ELS's texture-only
+  sharpening 0.15-1.05, 10 the phone's own strongest sharpening (HIGH_QUALITY, else FAST)
+  untouched. Below 10 the camera is asked not to sharpen. Replaces the Look and Camera
+  sharpening rows in the ELS sheet and the ELS look setting. Applies to the next recording (the
+  preview is the camera's own picture).
+- The screen no longer turns with the phone (portrait, settings too); videos and photos still
+  come out the right way up.
+- After a video, no picture flying to the right (it flew to the old hidden gallery button): a
+  ring fills around the gallery button until the saved video's thumbnail arrives.
+- A slow size is also forgotten when ELS kept up with whatever the camera gave it.
+
 Eighth set of 12C logs (build els.45, night then morning):
 - Night: the lift worked: exposure one stop brighter on top of the user's +2, white point lift
   1.0 (the most), middle of the picture 0.04 before.

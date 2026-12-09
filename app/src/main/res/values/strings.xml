@@ -1267,6 +1267,8 @@
     <string name="els_settings_title">Camera settings</string>
     <string name="els_ui_more">More</string>
     <string name="els_ui_menu">Menu</string>
+    <string name="els_ui_sharpness">Sharpness</string>
+    <string name="els_ui_saving_video">Saving video</string>
     <string name="els_ui_settings">Settings</string>
     <string name="els_ui_gridlines">Gridlines</string>
     <string name="els_ui_timer">Timer</string>

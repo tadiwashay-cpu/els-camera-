@@ -58,6 +58,7 @@ public class ElsSettingsTrim {
      *  hidden too, and once go back to their defaults (picture profile Default). */
     static final Set<String> HIDDEN_WITHOUT_LOOKS = new HashSet<>(Arrays.asList(
             "preference_els_look_preview",
+            "preference_els_mode", // the sharpness slider on the camera screen replaced it
             "preference_els_adaptive_light",
             "preference_els_highlights",
             "preference_els_highlight_exposure",

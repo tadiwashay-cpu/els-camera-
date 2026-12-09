@@ -1729,16 +1729,18 @@ public class CameraController2 extends CameraController {
         boolean want_noise_reduction;
         boolean want_highlight_exposure;
         boolean want_night_lift;
+        int sharpness;
         ElsStabilizeMode stabilize_mode;
         try {
             SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-            chosen_mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
-            mode = resolveElsMode(chosen_mode);
+            // the sharpness slider decides: below its top, ELS's own de-sharpen / sharpening on
+            // a camera asked not to sharpen; at the top, the camera's sharpening as it is
+            sharpness = ElsRenderer.sharpnessFromPrefs(prefs);
+            chosen_mode = sharpness < ElsRenderer.SHARPNESS_MAX ? ElsRenderer.MODE_DESHARPEN : ElsRenderer.MODE_OFF;
+            mode = chosen_mode;
             params = ElsRenderer.readParams(prefs, mode);
-            if( mode == ElsRenderer.MODE_DESHARPEN && elsCameraSharpeningOff() ) {
-                // the camera isn't sharpening: only take out what halos are left, don't soften
-                ElsRenderer.forUnsharpenedCamera(params);
-            }
+            if( mode == ElsRenderer.MODE_DESHARPEN )
+                ElsRenderer.applySharpness(params, sharpness, elsCameraSharpeningOff());
             want_quality = ElsRenderer.CAPTURE_QUALITY.equals(prefs.getString(ElsRenderer.PREF_CAPTURE, ElsRenderer.PREF_CAPTURE_DEFAULT));
             want_stabilize = prefs.getBoolean(ElsRenderer.PREF_STABILIZE, ElsRenderer.PREF_STABILIZE_DEFAULT);
             // stabilization is on by default; only tell the user it can't run if they turned it on
@@ -1932,11 +1934,13 @@ public class CameraController2 extends CameraController {
             message.append(" capture");
         if( mode != ElsRenderer.MODE_OFF ) {
             message.append(stabilizing ? ", " : ": ");
-            if( chosen_mode == ElsRenderer.MODE_AUTO )
-                message.append("camera is still sharpening, applying de-sharpen");
-            else
-                message.append(ElsRenderer.modeName(mode));
+            message.append("sharpness ").append(sharpness).append(" (").append(ElsRenderer.sharpnessName(sharpness)).append(")");
         }
+        else
+            message.append(", sharpness ").append(sharpness).append(" (").append(ElsRenderer.sharpnessName(sharpness)).append(")");
+        Integer asked_edge = previewBuilder == null ? null : previewBuilder.get(CaptureRequest.EDGE_MODE);
+        message.append(", camera sharpening asked ").append(asked_edge == null ? "default" : convertEdgeMode(asked_edge))
+                .append(" (camera lists ").append(describeElsEdgeModes()).append(")");
         message.append(" (");
         if( capture_size != null )
             message.append(capture_size.getWidth()).append("x").append(capture_size.getHeight()).append(" \u2192 ");
@@ -2127,19 +2131,6 @@ public class CameraController2 extends CameraController {
         showElsToast("ELS: this camera couldn't record with Quality capture, switched to Performance. Please try again.");
     }
 
-    /** ELS: turns MODE_AUTO into MODE_OFF if the preview/recording request asks for EDGE_MODE_OFF
-     *  (whether set by us or by the template) and the camera hasn't been seen ignoring that request,
-     *  otherwise MODE_DESHARPEN: the camera is sharpening, or we can't tell, and budget phones
-     *  usually do. Other modes are returned unchanged.
-     */
-    private int resolveElsMode(int mode) {
-        if( mode != ElsRenderer.MODE_AUTO )
-            return mode;
-        if( MyDebug.LOG )
-            Log.d(TAG, "ELS auto: last {requested, reported} edge modes " + Arrays.toString(els_last_edge_modes));
-        return elsCameraSharpeningOff() ? ElsRenderer.MODE_OFF : ElsRenderer.MODE_DESHARPEN;
-    }
-
     /** ELS: whether the preview/recording request asks for EDGE_MODE_OFF (whether set by us or by
      *  the template) and the camera hasn't been seen ignoring that request. */
     private boolean elsCameraSharpeningOff() {
@@ -2153,30 +2144,52 @@ public class CameraController2 extends CameraController {
         return sharpening_off;
     }
 
-    /** ELS: whether to ask the camera not to sharpen the video: the ELS look is de-sharpen (or
-     *  Auto), the user hasn't picked a sharpening mode in the settings, and the camera can. */
-    private boolean wantElsSharpeningOff() {
+    private volatile boolean els_edge_logged; // the camera's sharpening logged for this recording
+
+    /** ELS: the camera sharpening mode for the video from the sharpness slider: off below the
+     *  top, the strongest the camera lists at the top. Null to leave it alone (the user picked a
+     *  sharpening mode in the settings, or the camera doesn't list the mode). */
+    private Integer elsCameraEdgeMode() {
         if( camera_settings.has_edge_mode || isExtensionSession() )
-            return false;
+            return null;
         int [] modes = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
-        boolean can = false;
+        boolean has_off = false, has_fast = false, has_hq = false;
         if( modes != null ) {
             for(int m : modes) {
                 if( m == CameraMetadata.EDGE_MODE_OFF )
-                    can = true;
+                    has_off = true;
+                else if( m == CameraMetadata.EDGE_MODE_FAST )
+                    has_fast = true;
+                else if( m == CameraMetadata.EDGE_MODE_HIGH_QUALITY )
+                    has_hq = true;
             }
         }
-        if( !can )
-            return false;
+        int level;
         try {
-            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-            int mode = ElsRenderer.modeFromPref(prefs.getString(ElsRenderer.PREF_MODE, ElsRenderer.PREF_MODE_DEFAULT));
-            return mode == ElsRenderer.MODE_DESHARPEN || mode == ElsRenderer.MODE_AUTO;
+            level = ElsRenderer.sharpnessFromPrefs(PreferenceManager.getDefaultSharedPreferences(context));
         }
         catch(RuntimeException e) {
-            Log.e(TAG, "failed to read ELS mode: " + e);
-            return false;
+            Log.e(TAG, "failed to read ELS sharpness: " + e);
+            return null;
         }
+        if( level < ElsRenderer.SHARPNESS_MAX )
+            return has_off ? CameraMetadata.EDGE_MODE_OFF : null;
+        return has_hq ? Integer.valueOf(CameraMetadata.EDGE_MODE_HIGH_QUALITY) : has_fast ? Integer.valueOf(CameraMetadata.EDGE_MODE_FAST) : null;
+    }
+
+    /** ELS: the camera's sharpening modes, for the diagnostics log. */
+    private String describeElsEdgeModes() {
+        int [] modes = characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES);
+        if( modes == null )
+            return "not listed";
+        StringBuilder sb = new StringBuilder();
+        for(int m : modes) {
+            String name = convertEdgeMode(m);
+            if( sb.length() > 0 )
+                sb.append(" ");
+            sb.append(name == null ? String.valueOf(m) : name);
+        }
+        return sb.toString();
     }
 
     /** ELS: logs message to the diagnostics and shows it in the pill at the top of the screen. */
@@ -8349,11 +8362,13 @@ public class CameraController2 extends CameraController {
             previewIsVideoMode = true;
             previewBuilder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
             camera_settings.setupBuilder(previewBuilder, false);
-            if( wantElsSharpeningOff() ) {
-                // ELS: with de-sharpen, ask the camera not to sharpen the video at all, so it
-                // looks like the photos: cleaner than taking its sharpening out afterwards
-                previewBuilder.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF);
+            Integer els_edge = elsCameraEdgeMode();
+            if( els_edge != null ) {
+                // ELS: the sharpness slider: below its top, ask the camera not to sharpen at all
+                // (cleaner than taking its sharpening out afterwards); at the top, its strongest
+                previewBuilder.set(CaptureRequest.EDGE_MODE, els_edge);
             }
+            els_edge_logged = false;
             /*if( Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ) {
                 previewBuilder.set(CaptureRequest.CONTROL_AUTOFRAMING, CaptureRequest.CONTROL_AUTOFRAMING_ON); // test
             }*/
@@ -9162,6 +9177,13 @@ public class CameraController2 extends CameraController {
             {
                 Integer requested = result.getRequest().get(CaptureRequest.EDGE_MODE);
                 Integer reported = result.get(CaptureResult.EDGE_MODE);
+                if( !els_edge_logged && els_renderer != null && previewIsVideoMode ) {
+                    // once a recording: what the camera really did with the sharpening request
+                    els_edge_logged = true;
+                    net.sourceforge.opencamera.ElsDiagnostics.event("camera sharpening this recording: asked "
+                            + (requested == null ? "default" : convertEdgeMode(requested))
+                            + ", camera used " + (reported == null ? "not reported" : convertEdgeMode(reported)));
+                }
                 if( requested != null && reported != null ) {
                     int [] last = els_last_edge_modes;
                     if( last == null || last[0] != requested || last[1] != reported ) {
